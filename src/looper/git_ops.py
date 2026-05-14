@@ -5,7 +5,33 @@ from __future__ import annotations
 import logging
 import subprocess
 
+from rich.console import Console
+
 logger = logging.getLogger(__name__)
+console = Console()
+
+
+def is_git_repo(cwd: str) -> bool:
+    """Return True if cwd is inside a git repository."""
+    result = subprocess.run(
+        ["git", "rev-parse", "--git-dir"],
+        cwd=cwd,
+        capture_output=True,
+    )
+    return result.returncode == 0
+
+
+def get_git_root(cwd: str) -> str | None:
+    """Return the root of the git repository containing cwd."""
+    result = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode == 0:
+        return result.stdout.strip()
+    return None
 
 
 def has_changes(cwd: str) -> bool:
@@ -21,8 +47,12 @@ def has_changes(cwd: str) -> bool:
 
 def commit_iteration(iteration: int, summary: str, cwd: str) -> str | None:
     """Stage all changes and commit. Returns the short SHA, or None if nothing to commit."""
+    if not is_git_repo(cwd):
+        console.print(f"  [yellow]Warning: {cwd} is not a git repository, skipping commit[/]")
+        return None
+
     if not has_changes(cwd):
-        logger.info("No changes to commit for iteration %d", iteration)
+        console.print(f"  [yellow]Warning: no changes detected in {cwd}, skipping commit[/]")
         return None
 
     subprocess.run(["git", "add", "-A"], cwd=cwd, check=True)
