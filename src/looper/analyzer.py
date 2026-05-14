@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 
 from looper.client import get_anthropic_client
 from looper.models import SandboxSettings
@@ -152,16 +153,60 @@ def split_prompt(prompt: str, model: str | None = None) -> list[dict]:
     return _parse_split(raw)
 
 
+def _extract_json(raw: str, expect_type: str = "object") -> str:
+    """Extract the first JSON object or array from a string that may contain prose."""
+    raw = raw.strip()
+
+    # strip markdown code fences
+    raw = re.sub(r"^```\w*\n?", "", raw)
+    raw = re.sub(r"\n?```$", "", raw)
+
+    # try parsing as-is first
+    try:
+        json.loads(raw)
+        return raw
+    except json.JSONDecodeError:
+        pass
+
+    # find the first { or [ and its matching closer
+    open_char = "{" if expect_type == "object" else "["
+    close_char = "}" if expect_type == "object" else "]"
+
+    start = raw.find(open_char)
+    if start == -1:
+        return raw
+
+    depth = 0
+    in_string = False
+    escape = False
+    for i in range(start, len(raw)):
+        c = raw[i]
+        if escape:
+            escape = False
+            continue
+        if c == "\\":
+            escape = True
+            continue
+        if c == '"':
+            in_string = not in_string
+            continue
+        if in_string:
+            continue
+        if c == open_char:
+            depth += 1
+        elif c == close_char:
+            depth -= 1
+            if depth == 0:
+                return raw[start : i + 1]
+
+    return raw[start:]
+
+
 def _parse_split(raw: str) -> list[dict]:
     """Parse Claude's JSON array of sub-agent definitions."""
-    raw = raw.strip()
-    if raw.startswith("```"):
-        raw = raw.split("\n", 1)[1] if "\n" in raw else raw[3:]
-    if raw.endswith("```"):
-        raw = raw[: raw.rfind("```")]
-
+    extracted = _extract_json(raw, expect_type="array")
     try:
-        data = json.loads(raw)
+        data = json.loads(extracted)
         if not isinstance(data, list):
             raise ValueError("Expected a JSON array")
         return data
@@ -172,14 +217,9 @@ def _parse_split(raw: str) -> list[dict]:
 
 def _parse_settings(raw: str) -> SandboxSettings:
     """Parse Claude's JSON response into SandboxSettings, with fallback defaults."""
-    raw = raw.strip()
-    if raw.startswith("```"):
-        raw = raw.split("\n", 1)[1] if "\n" in raw else raw[3:]
-    if raw.endswith("```"):
-        raw = raw[: raw.rfind("```")]
-
+    extracted = _extract_json(raw, expect_type="object")
     try:
-        data = json.loads(raw)
+        data = json.loads(extracted)
         return SandboxSettings.model_validate(data)
     except (json.JSONDecodeError, Exception) as exc:
         logger.warning("Failed to parse analyzer response, using defaults: %s", exc)
