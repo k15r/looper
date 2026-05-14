@@ -75,10 +75,6 @@ AGENT_DONE_INSTRUCTION = (
 )
 
 
-class _IterationComplete(Exception):
-    """Raised when the agent emits a DONE or EXIT marker mid-stream."""
-
-
 class _StreamState:
     """Track state across streaming events."""
 
@@ -87,6 +83,7 @@ class _StreamState:
         self.in_tool = False
         self.in_thinking = False
         self.text_so_far = ""
+        self.stop = False
 
     def handle(self, message: StreamEvent) -> None:
         event = message.event
@@ -125,7 +122,7 @@ class _StreamState:
             sys.stdout.flush()
             self.text_so_far += text
             if AGENT_DONE_MARKER in self.text_so_far or AGENT_EXIT_MARKER in self.text_so_far:
-                raise _IterationComplete()
+                self.stop = True
         elif delta_type == "input_json_delta" and self.in_tool:
             if self.follow:
                 console.print(delta.get("partial_json", ""), end="", style="dim")
@@ -189,17 +186,18 @@ async def run_iteration(
             sys.stdout.flush()
         elif hasattr(message, "result"):
             result_text = message.result or ""
+        return state.stop
 
     with _hide_looper_dir(cwd):
-        try:
-            await retry_async_generator(
-                lambda: query(prompt=_prompt_iter(), options=options),
-                _handle,
-            )
-        except _IterationComplete:
-            result_text = state.text_so_far
-            sys.stdout.write("\n")
-            sys.stdout.flush()
+        await retry_async_generator(
+            lambda: query(prompt=_prompt_iter(), options=options),
+            _handle,
+        )
+
+    if state.stop:
+        result_text = state.text_so_far
+        sys.stdout.write("\n")
+        sys.stdout.flush()
 
     return IterationResult(
         iteration=iteration,
