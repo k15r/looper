@@ -116,14 +116,20 @@ async def run_iteration(
     cwd: str,
     model: str | None = None,
     follow: bool = False,
+    lifecycle_markers: bool = True,
 ) -> IterationResult:
     """Execute one iteration of the prompt and return the result.
 
     Each iteration starts fresh -- the agent gets only its prompt, no context
     from previous iterations. Coordination between iterations happens via
     the filesystem (e.g. shared files like found-patterns.md).
+
+    Set lifecycle_markers=False for setup/teardown phases that should not
+    use DONE/EXIT signaling.
     """
-    full_prompt = AGENT_ISOLATION_PREAMBLE + prompt + AGENT_DONE_INSTRUCTION
+    full_prompt = AGENT_ISOLATION_PREAMBLE + prompt
+    if lifecycle_markers:
+        full_prompt += AGENT_DONE_INSTRUCTION
 
     options = ClaudeAgentOptions(
         allowed_tools=enforcer.settings.tools,

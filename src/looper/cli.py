@@ -70,27 +70,39 @@ def _load_config(config_path: Path) -> dict:
     return data
 
 
+def _build_agent_config(raw: dict, default_name: str = "agent") -> AgentConfig:
+    """Parse a single agent config dict into an AgentConfig."""
+    sandbox = None
+    if "sandbox" in raw:
+        sandbox = SandboxSettings.model_validate(raw["sandbox"])
+    return AgentConfig(
+        name=raw.get("name", default_name),
+        prompt=raw.get("prompt"),
+        prompt_file=raw.get("prompt_file"),
+        model=raw.get("model"),
+        weight=raw.get("weight", 1.0),
+        sandbox=sandbox,
+    )
+
+
 def _build_agents_from_config(cfg_data: dict) -> list[AgentConfig]:
     """Parse the agents list from a config dict."""
     raw_agents = cfg_data.get("agents", [])
     if not raw_agents:
         return []
-    agents = []
-    for raw in raw_agents:
-        sandbox = None
-        if "sandbox" in raw:
-            sandbox = SandboxSettings.model_validate(raw["sandbox"])
-        agents.append(
-            AgentConfig(
-                name=raw["name"],
-                prompt=raw.get("prompt"),
-                prompt_file=raw.get("prompt_file"),
-                model=raw.get("model"),
-                weight=raw.get("weight", 1.0),
-                sandbox=sandbox,
-            )
-        )
-    return agents
+    return [_build_agent_config(raw) for raw in raw_agents]
+
+
+def _build_hook_agent(cfg_data: dict, key: str) -> AgentConfig | None:
+    """Parse an optional setup/teardown agent from the config."""
+    raw = cfg_data.get(key)
+    if not raw:
+        return None
+    agent = _build_agent_config(raw, default_name=key)
+    if not agent.prompt and not agent.prompt_file:
+        console.print(f"[red]{key} has neither prompt nor prompt_file.[/]")
+        raise typer.Exit(1)
+    return agent
 
 
 def _build_loop_config(cfg_data: dict, **cli_overrides) -> LoopConfig:
@@ -104,6 +116,100 @@ def _build_loop_config(cfg_data: dict, **cli_overrides) -> LoopConfig:
         ignore_exit=cli_overrides.get("ignore_exit") or loop_section.get("ignore_exit", False),
         on_violation=cli_overrides.get("on_violation", ViolationMode.DENY),
     )
+
+
+@app.command("refine")
+def refine_cmd(
+    prompt: Optional[str] = typer.Argument(  # noqa: UP007
+        None,
+        help="Initial prompt text to refine (standalone mode).",
+    ),
+    prompt_file: Optional[Path] = typer.Option(  # noqa: UP007
+        None,
+        "--prompt-file",
+        "-f",
+        help="Read the initial prompt from a file (standalone mode).",
+    ),
+    output: Optional[Path] = typer.Option(  # noqa: UP007
+        None,
+        "--output",
+        "-o",
+        help="Write the refined prompt to this file (standalone mode).",
+    ),
+    config: Optional[Path] = typer.Option(  # noqa: UP007
+        None,
+        "--config",
+        "-c",
+        help="Load a looper config and refine its agents/setup/teardown.",
+    ),
+    model: Optional[str] = typer.Option(  # noqa: UP007
+        None,
+        "--model",
+        "-m",
+        help="Model to use for the refinement conversation.",
+    ),
+) -> None:
+    """Interactively refine prompts with Claude.
+
+    Two modes:
+
+    \b
+    Standalone: pass a prompt or --prompt-file to refine a single prompt.
+    Config:     pass --config (or omit to auto-detect .looper/config.yaml)
+                to browse and refine agents, setup, and teardown in-place.
+    """
+    # --- config-aware mode ---
+    if config or (not prompt and not prompt_file):
+        cfg_path = config or Path(DEFAULT_CONFIG)
+        if cfg_path.is_file():
+            from looper.refine import run_refine_config
+
+            cfg_data = _load_config(cfg_path)
+            run_refine_config(cfg_data, str(cfg_path), model=model)
+            return
+
+        if config:
+            console.print(f"[red]Config file not found: {cfg_path}[/]")
+            raise typer.Exit(1)
+
+        # no config and no prompt -- fall through to standalone from-scratch mode
+
+    # --- standalone mode ---
+    from looper.refine import run_refine_session
+
+    initial = ""
+    if prompt and prompt_file:
+        console.print("[red]Cannot use both PROMPT argument and --prompt-file.[/]")
+        raise typer.Exit(1)
+
+    if prompt_file:
+        try:
+            initial = prompt_file.read_text().strip()
+        except OSError as exc:
+            console.print(f"[red]Failed to read prompt file: {exc}[/]")
+            raise typer.Exit(1)
+    elif prompt:
+        initial = prompt
+
+    result = run_refine_session(initial_content=initial, model=model)
+    if result is None:
+        raise typer.Exit(0)
+
+    if output:
+        out_path = output.resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(result + "\n")
+        console.print(f"[green]Refined prompt written to {out_path}[/]")
+    else:
+        dest = typer.prompt("Save to file (leave blank to print only)", default="")
+        if dest.strip():
+            p = Path(dest.strip()).resolve()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(result + "\n")
+            console.print(f"[green]Refined prompt written to {p}[/]")
+        else:
+            console.print("\n[bold]Refined prompt:[/]")
+            console.print(result)
 
 
 @app.command("configure")
@@ -291,11 +397,19 @@ def run_cmd(
 
     sandbox_override = cfg_data.get("sandbox")
 
+    # --- parse setup/teardown hooks ---
+    setup_agent = _build_hook_agent(cfg_data, "setup")
+    teardown_agent = _build_hook_agent(cfg_data, "teardown")
+
     if multi_agent:
         console.print(f"[bold]Multi-agent mode: {len(agents)} agents configured[/]")
         for a in agents:
             pct = a.weight / sum(ag.weight for ag in agents) * 100
             console.print(f"  [cyan]{a.name}[/] -- weight {a.weight} ({pct:.0f}%), model: {a.model or '(default)'}")
+    if setup_agent:
+        console.print(f"  [dim]setup:[/] {setup_agent.prompt_file or '(inline)'}")
+    if teardown_agent:
+        console.print(f"  [dim]teardown:[/] {teardown_agent.prompt_file or '(inline)'}")
 
     config_path = str(config) if config else DEFAULT_CONFIG
     asyncio.run(
@@ -309,6 +423,8 @@ def run_cmd(
             dry_run=dry_run,
             follow=effective_follow,
             agents=agents if multi_agent else None,
+            setup_agent=setup_agent,
+            teardown_agent=teardown_agent,
             config_path=config_path,
             cfg_data=cfg_data,
         )
@@ -347,6 +463,8 @@ async def _run_async(
     dry_run: bool,
     follow: bool = False,
     agents: list[AgentConfig] | None = None,
+    setup_agent: AgentConfig | None = None,
+    teardown_agent: AgentConfig | None = None,
     config_path: str = DEFAULT_OUTPUT,
     cfg_data: dict | None = None,
 ) -> None:
@@ -354,25 +472,27 @@ async def _run_async(
     cfg_data = cfg_data or {}
     sandbox_changed = False
 
+    async def _analyze_agent(a: AgentConfig, label: str) -> None:
+        nonlocal sandbox_changed
+        if skip_analysis:
+            if not a.sandbox:
+                a.sandbox = SandboxSettings()
+        else:
+            console.print(f"\n[bold]Analyzing prompt for {label}...[/]")
+            suggested = await analyze_prompt(a.resolved_prompt(), cwd=work_dir)
+            console.print(f"\n[bold]Sandbox for {label}:[/]")
+            approved = display.show_sandbox_for_approval(suggested)
+            if approved is None:
+                console.print(f"[yellow]Sandbox for {label} rejected. Aborting.[/]")
+                raise typer.Exit(0)
+            a.sandbox = approved
+            sandbox_changed = True
+
     # --- Phase 1: Determine sandbox settings ---
-    # Always re-analyze the prompt to catch permission changes, then show
-    # for approval.  If skip_analysis is set, use existing config or defaults.
     if multi_agent:
         sandbox = SandboxSettings()
         for a in agents:
-            if skip_analysis:
-                if not a.sandbox:
-                    a.sandbox = SandboxSettings()
-            else:
-                console.print(f"\n[bold]Analyzing prompt for agent '{a.name}'...[/]")
-                suggested = await analyze_prompt(a.resolved_prompt(), cwd=work_dir)
-                console.print(f"\n[bold]Sandbox for agent '{a.name}':[/]")
-                approved = display.show_sandbox_for_approval(suggested)
-                if approved is None:
-                    console.print(f"[yellow]Sandbox for '{a.name}' rejected. Aborting.[/]")
-                    raise typer.Exit(0)
-                a.sandbox = approved
-                sandbox_changed = True
+            await _analyze_agent(a, f"agent '{a.name}'")
     else:
         if skip_analysis:
             if sandbox_override:
@@ -392,6 +512,11 @@ async def _run_async(
         if approved != sandbox:
             sandbox_changed = True
         sandbox = approved
+
+    if setup_agent:
+        await _analyze_agent(setup_agent, "setup")
+    if teardown_agent:
+        await _analyze_agent(teardown_agent, "teardown")
 
     # --- Phase 1b: Persist approved sandbox settings ---
     if sandbox_changed:
@@ -420,6 +545,8 @@ async def _run_async(
         model=model,
         follow=follow,
         agents=agents,
+        setup_agent=setup_agent,
+        teardown_agent=teardown_agent,
     )
 
     # --- Phase 4: Summary ---

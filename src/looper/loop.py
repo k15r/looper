@@ -7,12 +7,15 @@ import logging
 import random
 import subprocess
 
+from rich.console import Console
+
 from looper import display, git_ops
 from looper.executor import run_iteration
-from looper.models import AgentConfig, IterationResult, LoopConfig, SandboxSettings
+from looper.models import AgentConfig, IterationResult, LoopConfig, SandboxSettings, ViolationMode
 from looper.sandbox import SandboxEnforcer
 
 logger = logging.getLogger(__name__)
+console = Console()
 
 
 def pick_agent(agents: list[AgentConfig]) -> AgentConfig:
@@ -37,6 +40,30 @@ def _check_success_condition(cmd: str, cwd: str) -> bool:
         return False
 
 
+async def _run_hook(
+    agent: AgentConfig,
+    label: str,
+    iteration: int,
+    cwd: str,
+    default_model: str | None,
+    on_violation: ViolationMode,
+    follow: bool,
+) -> None:
+    """Run a setup or teardown hook agent (no lifecycle markers, no result tracking)."""
+    console.print(f"  [dim]{label}...[/]")
+    hook_sandbox = agent.sandbox or SandboxSettings()
+    enforcer = SandboxEnforcer(hook_sandbox, on_violation, cwd=cwd)
+    await run_iteration(
+        prompt=agent.resolved_prompt(),
+        iteration=iteration,
+        enforcer=enforcer,
+        cwd=cwd,
+        model=agent.model or default_model,
+        follow=follow,
+        lifecycle_markers=False,
+    )
+
+
 async def run_loop(
     prompt: str,
     sandbox: SandboxSettings,
@@ -45,12 +72,13 @@ async def run_loop(
     model: str | None = None,
     follow: bool = False,
     agents: list[AgentConfig] | None = None,
+    setup_agent: AgentConfig | None = None,
+    teardown_agent: AgentConfig | None = None,
 ) -> tuple[list[IterationResult], str]:
     """Run the execute/commit loop. Returns (results, termination_reason).
 
-    In multi-agent mode (agents is not None), each iteration picks an agent
-    via weighted random choice and uses its prompt, model, and sandbox.
-    In single-agent mode, the top-level prompt/model/sandbox are used.
+    Each iteration runs: setup (optional) -> agent -> teardown (optional) -> commit.
+    Setup and teardown are independent agent invocations with no shared context.
     """
     multi_agent = agents is not None and len(agents) > 0
     effective_max = config.effective_max
@@ -72,6 +100,14 @@ async def run_loop(
 
             display.show_iteration_start(i, effective_max, agent_name=agent_name)
 
+            # --- setup ---
+            if setup_agent:
+                await _run_hook(
+                    setup_agent, "setup", i, cwd, model,
+                    config.on_violation, follow,
+                )
+
+            # --- main agent ---
             enforcer = SandboxEnforcer(iter_sandbox, config.on_violation, cwd=cwd)
 
             result = await run_iteration(
@@ -83,6 +119,13 @@ async def run_loop(
                 follow=follow,
             )
             result.agent_name = agent_name
+
+            # --- teardown ---
+            if teardown_agent:
+                await _run_hook(
+                    teardown_agent, "teardown", i, cwd, model,
+                    config.on_violation, follow,
+                )
 
             sha = git_ops.commit_iteration(
                 iteration=i,
@@ -100,7 +143,7 @@ async def run_loop(
             results.append(result)
             display.show_iteration_result(result)
 
-            # --- termination checks ---
+            # --- termination checks (only main agent markers matter) ---
             if result.agent_signaled_exit and not config.ignore_exit:
                 return results, "agent signaled exit"
 
