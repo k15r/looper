@@ -121,7 +121,7 @@ def _configure_agents_from_split(output_path: str) -> tuple[list[dict], list[str
     )
 
     if choice == "r":
-        return _configure_agents_manual()
+        return _configure_agents_manual(), []
 
     # determine prompts directory next to the output config
     prompts_dir = Path(output_path).parent / "prompts"
