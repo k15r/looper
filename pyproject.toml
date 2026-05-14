@@ -11,6 +11,7 @@ dependencies = [
     "rich",
     "pydantic>=2",
     "pyyaml",
+    "prompt-toolkit>=3.0.52",
 ]
 
 [project.scripts]

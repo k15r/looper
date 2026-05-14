@@ -5,12 +5,20 @@ from __future__ import annotations
 from pathlib import Path
 
 import yaml
+from prompt_toolkit import prompt as pt_prompt
+from prompt_toolkit.completion import PathCompleter
 from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
 console = Console()
+_path_completer = PathCompleter(expanduser=True)
+
+
+def _ask_file_path(label: str, default: str = "") -> str:
+    """Prompt for a file path with tab-completion."""
+    return pt_prompt(f"{label}: ", completer=_path_completer, default=default).strip()
 
 
 def run_configure(output_path: str = "looper.yaml") -> None:
@@ -83,7 +91,7 @@ def _configure_agents_from_split(output_path: str) -> list[dict]:
     console.print()
     console.print("[bold]Auto-split: provide one prompt and the LLM will decompose it[/]")
 
-    prompt_file = Prompt.ask("Prompt file path (leave blank for inline)", default="")
+    prompt_file = _ask_file_path("Prompt file path (leave blank for inline)")
     if prompt_file:
         prompt_text = Path(prompt_file).read_text().strip()
     else:
@@ -210,7 +218,7 @@ def _configure_one_agent(index: int) -> dict:
 
     agent: dict = {"name": name}
 
-    prompt_file = Prompt.ask("Prompt file path (leave blank for inline)", default="")
+    prompt_file = _ask_file_path("Prompt file path (leave blank for inline)")
     if prompt_file:
         agent["prompt_file"] = prompt_file
     else:
