@@ -40,10 +40,34 @@ def _resolve_model(
     return model
 
 
+def _load_claude_settings_env() -> None:
+    """Load env vars from ~/.claude/settings.json so the anthropic client
+    picks up proxy config (ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, etc.)."""
+    settings_path = Path.home() / ".claude" / "settings.json"
+    if not settings_path.exists():
+        return
+    try:
+        import json
+
+        data = json.loads(settings_path.read_text())
+        for key, value in data.get("env", {}).items():
+            os.environ.setdefault(key, value)
+    except Exception:
+        pass
+
+
 def _interactive_model_selection() -> str | None:
     import anthropic
 
-    client = anthropic.Anthropic()
+    _load_claude_settings_env()
+
+    base_url = os.environ.get("ANTHROPIC_BASE_URL")
+    api_key = os.environ.get("ANTHROPIC_AUTH_TOKEN") or os.environ.get("ANTHROPIC_API_KEY")
+
+    client = anthropic.Anthropic(
+        base_url=base_url,
+        api_key=api_key or "not-set",
+    )
     try:
         page = client.models.list(limit=50)
         models = [{"id": m.id} for m in page.data]
