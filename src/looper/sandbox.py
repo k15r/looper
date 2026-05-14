@@ -164,6 +164,12 @@ class SandboxEnforcer:
                 return True
         return False
 
+    def _is_inside_repo(self, path: str) -> bool:
+        """Return True if the path is inside the working directory."""
+        if not self.cwd:
+            return False
+        return path.startswith(self.cwd) or not path.startswith("/")
+
     async def enforce_file_access(
         self, input_data: dict[str, Any], tool_use_id: str, context: Any
     ) -> dict[str, Any]:
@@ -183,8 +189,9 @@ class SandboxEnforcer:
             if not self._matches_file_patterns(file_path, self.settings.file_patterns_write):
                 return await self._handle_violation(tool_name, file_path, "file_write")
         elif tool_name == "Read":
-            if not self._matches_file_patterns(file_path, self.settings.file_patterns_read):
-                return await self._handle_violation(tool_name, file_path, "file_read")
+            if not self._is_inside_repo(file_path):
+                if not self._matches_file_patterns(file_path, self.settings.file_patterns_read):
+                    return await self._handle_violation(tool_name, file_path, "file_read")
 
         self.audit_log.append(ToolUseRecord(tool=tool_name, input_summary=file_path))
         return {}

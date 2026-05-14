@@ -15,12 +15,13 @@ ANALYSIS_SYSTEM_PROMPT = """\
 You are a security analyzer for an autonomous coding agent.
 
 Given a user's task prompt (and optionally a file listing of the working \
-directory), determine the COMPLETE set of permissions the agent needs. \
+directory), determine the WRITE permissions and tools the agent needs. \
+The agent can always read all files in the repository, so you only need to \
+determine what it may write. \
 Respond with ONLY a JSON object (no markdown fences) matching this schema:
 
 {
   "tools": ["Read", "Write", ...],
-  "file_patterns_read": ["src/**/*.py", ...],
   "file_patterns_write": ["src/**/*.py", ...],
   "bash_allow_list": ["pytest", "ruff check", ...],
   "network": false,
@@ -32,31 +33,26 @@ Available tools: Read, Write, Edit, Bash, Glob, Grep, WebSearch, WebFetch.
 Rules:
 - Always include Read, Glob, Grep as they are safe read-only tools.
 - Include Write AND Edit whenever the task creates or modifies files.
-- File patterns should be as narrow as practical, but MUST cover all files \
-the agent will actually need. Err on the side of including a pattern rather \
-than missing one the agent will need.
+- Write patterns should be as narrow as practical, but MUST cover all files \
+the agent will actually need to modify. Err on the side of including a \
+pattern rather than missing one the agent will need.
 - bash_allow_list entries are prefix-matched (e.g. "pytest" allows "pytest -v").
 - Set network to true only if the task explicitly needs web access.
 
-CRITICAL -- how to detect required permissions:
-1. EXPLICIT FILE REFERENCES: every file or directory mentioned by name in the \
-prompt MUST appear in file_patterns_read. The agent cannot do its job if it \
-cannot read files the prompt tells it to work with. Scan the entire prompt \
-for filenames (e.g. "found-patterns.md", "src/utils.py"), paths \
-(e.g. "docs/api/"), and glob patterns (e.g. "tests/**/*.py") and add them \
-ALL to file_patterns_read. If a write verb is associated with the file, also \
-add it to file_patterns_write.
+CRITICAL -- how to detect required WRITE permissions:
+1. EXPLICIT references: if the prompt mentions a file by name with a write \
+verb (e.g. "update found-patterns.md", "write to docs/"), that file or \
+directory MUST be in file_patterns_write.
 2. IMPLICIT operations: if the prompt says "document", "create", "add", \
 "write", "update", "fix", "refactor", "edit", etc., the agent will need \
 Write and Edit tools plus appropriate write patterns for the target files.
 3. SHARED STATE files: if the prompt references a file that coordinates work \
 across iterations (e.g. a queue file, a tracking file, a TODO list, a \
-patterns file), the agent MUST have BOTH read AND write access to it.
+patterns file), the agent MUST have write access to it.
 4. OUTPUT files: if the task produces output (docs, code, configs), include \
 write patterns for the output locations.
 5. When a file listing is provided, cross-reference it with the prompt to \
-identify specific files and directories mentioned or implied. Every match \
-MUST be readable.
+identify specific files and directories the agent will modify.
 6. When in doubt, INCLUDE the pattern -- the user will review and can remove \
 it. A missing permission causes the agent to fail silently.
 """
@@ -172,10 +168,10 @@ _DIR_REF = re.compile(
 def _patch_from_prompt(
     settings: SandboxSettings, prompt: str, cwd: str | None,
 ) -> SandboxSettings:
-    """Scan the prompt for file references and ensure the sandbox covers them.
+    """Scan the prompt for file references and ensure write patterns cover them.
 
-    Every explicitly mentioned file or directory is guaranteed readable.
-    Files near write verbs also get write access.
+    In-repo reads are always allowed by the sandbox enforcer, so this only
+    needs to detect write intent and add the corresponding patterns.
     """
     import os
 
@@ -192,21 +188,6 @@ def _patch_from_prompt(
             if os.path.isdir(os.path.join(cwd, ref)):
                 real_dirs.add(ref)
 
-    # --- ensure every mentioned file/dir is readable ---
-    read_patterns_to_add: list[str] = []
-    for ref in file_refs:
-        if ref in real_files or not cwd:
-            read_patterns_to_add.append(ref)
-    for ref in dir_refs:
-        if ref in real_dirs or not cwd:
-            d = ref.rstrip("/")
-            read_patterns_to_add.append(f"{d}/**")
-
-    for pat in read_patterns_to_add:
-        if pat not in settings.file_patterns_read:
-            settings.file_patterns_read.append(pat)
-
-    # --- files near write verbs also need write access ---
     has_write_intent = bool(_WRITE_VERBS.search(prompt))
     needs_write_tool = False
     write_patterns_to_add: list[str] = []
