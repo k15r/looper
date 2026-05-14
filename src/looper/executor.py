@@ -111,10 +111,13 @@ async def run_iteration(
     if model:
         options.model = model
 
+    from looper.retry import retry_async_generator
+
     state = _StreamState(follow=follow)
     result_text = ""
 
-    async for message in query(prompt=full_prompt, options=options):
+    async def _handle(message):
+        nonlocal result_text
         if isinstance(message, StreamEvent):
             state.handle(message)
         elif isinstance(message, ResultMessage):
@@ -123,6 +126,11 @@ async def run_iteration(
             sys.stdout.flush()
         elif hasattr(message, "result"):
             result_text = message.result
+
+    await retry_async_generator(
+        lambda: query(prompt=full_prompt, options=options),
+        _handle,
+    )
 
     agent_done = AGENT_DONE_MARKER in result_text
 

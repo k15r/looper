@@ -43,9 +43,12 @@ async def analyze_prompt(prompt: str, model: str | None = None) -> SandboxSettin
     Uses the Anthropic client directly (not the Agent SDK) since this is a
     simple prompt -> JSON call with no tool use.
     """
+    from looper.retry import retry_sync
+
     client = get_anthropic_client()
 
-    response = client.messages.create(
+    response = retry_sync(
+        client.messages.create,
         model=model or "claude-sonnet-4-20250514",
         max_tokens=1024,
         system=ANALYSIS_SYSTEM_PROMPT,
@@ -106,9 +109,12 @@ def split_prompt(prompt: str, model: str | None = None) -> list[dict]:
 
     Returns a list of dicts with keys: name, prompt, suggested_weight.
     """
+    from looper.retry import retry_sync
+
     client = get_anthropic_client()
 
-    response = client.messages.create(
+    response = retry_sync(
+        client.messages.create,
         model=model or "claude-sonnet-4-20250514",
         max_tokens=4096,
         system=SPLIT_SYSTEM_PROMPT,
