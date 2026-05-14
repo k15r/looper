@@ -337,24 +337,25 @@ def _configure_agents_from_split(output_path: str) -> list[dict]:
 def _show_split_suggestions(suggestions: list[dict]) -> None:
     table = Table(title="Suggested Agent Split", show_lines=True)
     table.add_column("#", style="bold", width=3)
-    table.add_column("Name", style="cyan", width=20)
-    table.add_column("Model", width=28)
+    table.add_column("Name", style="cyan")
+    table.add_column("Model")
     table.add_column("Weight", width=8)
-    table.add_column("Prompt")
 
     for i, s in enumerate(suggestions, 1):
-        prompt_preview = s.get("prompt", "")[:100]
-        if len(s.get("prompt", "")) > 100:
-            prompt_preview += "..."
         table.add_row(
             str(i),
             s.get("name", "?"),
             s.get("suggested_model", "(none)"),
             str(s.get("suggested_weight", 1)),
-            prompt_preview,
         )
 
-    console.print(Panel(table))
+    console.print(table)
+
+    for i, s in enumerate(suggestions, 1):
+        name = s.get("name", "?")
+        prompt_text = s.get("prompt", "(empty)")
+        console.print()
+        console.print(Panel(prompt_text, title=f"[bold cyan]{i}. {name}[/] prompt", expand=True))
 
 
 # ---------------------------------------------------------------------------
