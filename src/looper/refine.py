@@ -157,26 +157,39 @@ def _send(
     model: str,
     messages: list[dict],
 ) -> str | None:
-    """Send messages and stream the response to the terminal."""
+    """Send messages and stream the response, retrying on rate limits."""
+    from looper.retry import _is_retryable, _get_retry_after, MAX_RETRIES, BASE_DELAY, MAX_DELAY
+
     console.print()
-    try:
-        with client.messages.stream(
-            model=model,
-            max_tokens=4096,
-            system=REFINE_SYSTEM,
-            messages=messages,
-        ) as stream:
-            chunks: list[str] = []
-            for text in stream.text_stream:
-                sys.stdout.write(text)
+    for attempt in range(MAX_RETRIES + 1):
+        try:
+            with client.messages.stream(
+                model=model,
+                max_tokens=4096,
+                system=REFINE_SYSTEM,
+                messages=messages,
+            ) as stream:
+                chunks: list[str] = []
+                for text in stream.text_stream:
+                    sys.stdout.write(text)
+                    sys.stdout.flush()
+                    chunks.append(text)
+                sys.stdout.write("\n\n")
                 sys.stdout.flush()
-                chunks.append(text)
-            sys.stdout.write("\n\n")
-            sys.stdout.flush()
-            return "".join(chunks)
-    except Exception as exc:
-        console.print(f"\n[red]API error: {exc}[/]")
-        return None
+                return "".join(chunks)
+        except Exception as exc:
+            if _is_retryable(exc) and attempt < MAX_RETRIES:
+                import time
+                delay = _get_retry_after(exc) or min(BASE_DELAY * (2 ** attempt), MAX_DELAY)
+                console.print(
+                    f"  [yellow]Rate limited, retrying in {delay:.0f}s "
+                    f"(attempt {attempt + 1}/{MAX_RETRIES})...[/]"
+                )
+                time.sleep(delay)
+                continue
+            console.print(f"\n[red]API error: {exc}[/]")
+            return None
+    return None
 
 
 # ---------------------------------------------------------------------------
