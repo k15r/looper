@@ -338,7 +338,7 @@ def _show_config_menu(cfg_data: dict) -> None:
 
     console.print(table)
     console.print()
-    console.print("  [cyan]a[/] = add new    [cyan]r[/] = remove    [cyan]q[/] = quit")
+    console.print("  [cyan]1-N[/] = refine    [cyan]a[/] = add new    [cyan]r[/] = remove    [cyan]q[/] = quit")
 
 
 def _get_menu_entries(cfg_data: dict) -> list[tuple[str, str, dict | None]]:
@@ -516,7 +516,7 @@ def run_refine_config(
         entries = _get_menu_entries(cfg_data)
         _show_config_menu(cfg_data)
 
-        choice = Prompt.ask("\nSelect number, [a]dd, [r]emove, or [q]uit")
+        choice = Prompt.ask("\nRefine \\[1-N], \\[a]dd, \\[r]emove, or \\[q]uit")
 
         if choice.lower() == "q":
             break
