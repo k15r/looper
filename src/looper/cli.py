@@ -365,7 +365,7 @@ async def _run_async(
                 sandbox_changed = True
             elif not skip_analysis:
                 console.print(f"\n[bold]Analyzing prompt for agent '{a.name}'...[/]")
-                suggested = await analyze_prompt(a.resolved_prompt(), model=a.model or model)
+                suggested = await analyze_prompt(a.resolved_prompt(), model=a.model or model, cwd=work_dir)
                 approved = display.show_sandbox_for_approval(suggested)
                 if approved is None:
                     console.print(f"[yellow]Sandbox for '{a.name}' rejected. Aborting.[/]")
@@ -383,7 +383,7 @@ async def _run_async(
             console.print("[dim]Using default sandbox settings (analysis skipped).[/]")
         else:
             console.print("[bold]Analyzing prompt...[/]")
-            sandbox = await analyze_prompt(prompt, model=model)
+            sandbox = await analyze_prompt(prompt, model=model, cwd=work_dir)
             sandbox_changed = True
 
         approved = display.show_sandbox_for_approval(sandbox)

@@ -14,8 +14,9 @@ logger = logging.getLogger(__name__)
 ANALYSIS_SYSTEM_PROMPT = """\
 You are a security analyzer for an autonomous coding agent.
 
-Given a user's task prompt, determine the minimum set of permissions the agent \
-needs. Respond with ONLY a JSON object (no markdown fences) matching this schema:
+Given a user's task prompt (and optionally a file listing of the working \
+directory), determine the COMPLETE set of permissions the agent needs. \
+Respond with ONLY a JSON object (no markdown fences) matching this schema:
 
 {
   "tools": ["Read", "Write", ...],
@@ -29,16 +30,68 @@ needs. Respond with ONLY a JSON object (no markdown fences) matching this schema
 Available tools: Read, Write, Edit, Bash, Glob, Grep, WebSearch, WebFetch.
 
 Rules:
-- Only include tools the task actually requires.
-- File patterns should be as narrow as possible.
+- Always include Read, Glob, Grep as they are safe read-only tools.
+- Include Write AND Edit whenever the task creates or modifies files.
+- File patterns should be as narrow as practical, but MUST cover all files \
+the agent will actually need. Err on the side of including a pattern rather \
+than missing one the agent will need.
 - bash_allow_list entries are prefix-matched (e.g. "pytest" allows "pytest -v").
 - Set network to true only if the task explicitly needs web access.
-- Always include Read, Glob, Grep as they are safe read-only tools.
-- Be conservative: when in doubt, leave it out.
+
+CRITICAL -- how to detect required permissions:
+1. EXPLICIT references: if the prompt mentions a file by name (e.g. \
+"update found-patterns.md", "write to docs/"), that file/directory MUST be \
+in the write patterns.
+2. IMPLICIT operations: if the prompt says "document", "create", "add", \
+"write", "update", "fix", "refactor", "edit", etc., the agent will need \
+Write and Edit tools plus appropriate write patterns for the target files.
+3. SHARED STATE files: if the prompt references a file that coordinates work \
+across iterations (e.g. a queue file, a tracking file, a TODO list, a \
+patterns file), the agent MUST have BOTH read AND write access to it.
+4. OUTPUT files: if the task produces output (docs, code, configs), include \
+write patterns for the output locations.
+5. When a file listing is provided, cross-reference it with the prompt to \
+identify specific files and directories mentioned or implied.
+6. When in doubt about a write pattern, INCLUDE IT -- the user will review \
+and can remove it. A missing permission causes the agent to fail silently.
 """
 
 
-async def analyze_prompt(prompt: str, model: str | None = None) -> SandboxSettings:
+def _get_file_tree(cwd: str | None, max_depth: int = 3, max_files: int = 200) -> str:
+    """Build a compact file tree listing for the working directory."""
+    if not cwd:
+        return ""
+    import os
+
+    lines: list[str] = []
+    base = os.path.abspath(cwd)
+    for root, dirs, files in os.walk(base):
+        # skip hidden dirs and common noise
+        dirs[:] = [
+            d for d in dirs
+            if not d.startswith(".") and d not in ("node_modules", "__pycache__", ".git", "vendor")
+        ]
+        depth = root.replace(base, "").count(os.sep)
+        if depth >= max_depth:
+            dirs.clear()
+            continue
+        rel = os.path.relpath(root, base)
+        if rel == ".":
+            rel = ""
+        for f in files:
+            if f.startswith("."):
+                continue
+            path = f"{rel}/{f}" if rel else f
+            lines.append(path)
+            if len(lines) >= max_files:
+                lines.append("... (truncated)")
+                return "\n".join(lines)
+    return "\n".join(lines)
+
+
+async def analyze_prompt(
+    prompt: str, model: str | None = None, cwd: str | None = None,
+) -> SandboxSettings:
     """Send the prompt to Claude for sandbox analysis and return suggested settings.
 
     Uses the Anthropic client directly (not the Agent SDK) since this is a
@@ -48,12 +101,20 @@ async def analyze_prompt(prompt: str, model: str | None = None) -> SandboxSettin
 
     client = get_anthropic_client()
 
+    user_content = prompt
+    file_tree = _get_file_tree(cwd)
+    if file_tree:
+        user_content += (
+            "\n\n---\n\nFile listing of the working directory:\n\n"
+            + file_tree
+        )
+
     response = retry_sync(
         client.messages.create,
         model=model or "claude-sonnet-4-20250514",
         max_tokens=1024,
         system=ANALYSIS_SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": prompt}],
+        messages=[{"role": "user", "content": user_content}],
     )
 
     result_text = response.content[0].text if response.content else ""
