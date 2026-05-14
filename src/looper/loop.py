@@ -36,6 +36,7 @@ async def run_loop(
     config: LoopConfig,
     cwd: str,
     model: str | None = None,
+    follow: bool = False,
 ) -> tuple[list[IterationResult], str]:
     """Run the execute/commit loop. Returns (results, termination_reason)."""
     effective_max = config.effective_max
@@ -55,6 +56,7 @@ async def run_loop(
                 cwd=cwd,
                 model=model,
                 previous_result=previous_result,
+                follow=follow,
             )
 
             sha = git_ops.commit_iteration(

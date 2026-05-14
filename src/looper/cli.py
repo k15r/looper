@@ -153,6 +153,11 @@ def run(
         "--cwd",
         help="Working directory (defaults to current directory).",
     ),
+    follow: bool = typer.Option(
+        False,
+        "--follow",
+        help="Stream the agent's conversation live to the terminal.",
+    ),
     dry_run: bool = typer.Option(
         False,
         "--dry-run",
@@ -217,6 +222,7 @@ def run(
             skip_analysis=skip_analysis,
             work_dir=work_dir,
             dry_run=dry_run,
+            follow=follow,
         )
     )
 
@@ -229,6 +235,7 @@ async def _run_async(
     skip_analysis: bool,
     work_dir: str,
     dry_run: bool,
+    follow: bool = False,
 ) -> None:
     # --- Phase 1: Determine sandbox settings ---
     if sandbox_override:
@@ -264,6 +271,7 @@ async def _run_async(
         config=loop_config,
         cwd=work_dir,
         model=model,
+        follow=follow,
     )
 
     # --- Phase 4: Summary ---
