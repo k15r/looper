@@ -118,7 +118,96 @@ async def analyze_prompt(
     )
 
     result_text = response.content[0].text if response.content else ""
-    return _parse_settings(result_text)
+    settings = _parse_settings(result_text)
+    return _patch_from_prompt(settings, prompt, cwd)
+
+
+# ---------------------------------------------------------------------------
+# Deterministic prompt scanning -- catches what the LLM misses
+# ---------------------------------------------------------------------------
+
+_WRITE_VERBS = re.compile(
+    r"\b(create|write|update|add|append|modify|edit|remove|delete|fix|refactor|"
+    r"document|generate|produce|output|save|store|record|log|track|maintain)\b",
+    re.IGNORECASE,
+)
+
+_FILE_REF = re.compile(
+    r"(?:^|[\s\"`'(,])("
+    r"[a-zA-Z0-9_\-./]+\.(?:md|txt|yaml|yml|json|toml|py|go|js|ts|rs|sh|cfg|ini|csv)"
+    r")(?:[\s\"`'),.]|$)",
+    re.MULTILINE,
+)
+
+_DIR_REF = re.compile(
+    r"(?:^|[\s\"`'(,])("
+    r"[a-zA-Z0-9_\-]+(?:/[a-zA-Z0-9_\-]+)+/?"
+    r")(?:[\s\"`'),.]|$)",
+    re.MULTILINE,
+)
+
+
+def _patch_from_prompt(
+    settings: SandboxSettings, prompt: str, cwd: str | None,
+) -> SandboxSettings:
+    """Scan the prompt for file references and ensure the sandbox covers them."""
+    import os
+
+    # collect all file-like references from the prompt
+    file_refs = set(_FILE_REF.findall(prompt))
+    dir_refs = set(_DIR_REF.findall(prompt))
+
+    # cross-reference with actual filesystem to confirm real paths
+    real_files: set[str] = set()
+    real_dirs: set[str] = set()
+    if cwd:
+        for ref in file_refs:
+            candidate = os.path.join(cwd, ref)
+            if os.path.exists(candidate):
+                real_files.add(ref)
+        for ref in dir_refs:
+            candidate = os.path.join(cwd, ref)
+            if os.path.isdir(candidate):
+                real_dirs.add(ref)
+
+    # detect if the prompt implies write operations
+    has_write_intent = bool(_WRITE_VERBS.search(prompt))
+
+    needs_write_tool = False
+    write_patterns_to_add: list[str] = []
+
+    # any file mentioned alongside a write verb needs write access
+    if has_write_intent:
+        for ref in file_refs:
+            # check if this file is near a write verb in the prompt
+            for m in re.finditer(re.escape(ref), prompt):
+                context = prompt[max(0, m.start() - 100) : m.end() + 100]
+                if _WRITE_VERBS.search(context):
+                    pat = ref
+                    if ref in real_files or not cwd:
+                        write_patterns_to_add.append(pat)
+                    needs_write_tool = True
+                    break
+
+        for ref in dir_refs:
+            for m in re.finditer(re.escape(ref), prompt):
+                context = prompt[max(0, m.start() - 100) : m.end() + 100]
+                if _WRITE_VERBS.search(context):
+                    d = ref.rstrip("/")
+                    write_patterns_to_add.append(f"{d}/**")
+                    needs_write_tool = True
+                    break
+
+    if needs_write_tool:
+        for tool in ("Write", "Edit"):
+            if tool not in settings.tools:
+                settings.tools.append(tool)
+
+    for pat in write_patterns_to_add:
+        if pat not in settings.file_patterns_write:
+            settings.file_patterns_write.append(pat)
+
+    return settings
 
 
 SPLIT_SYSTEM_PROMPT = """\
