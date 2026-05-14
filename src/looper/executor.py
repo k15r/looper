@@ -67,14 +67,19 @@ def _hide_looper_dir(cwd: str):
             logger.debug("Restored %s", looper_path)
 
 
-AGENT_DONE_INSTRUCTION = (
-    f"\n\nWhen you have completed your work for this iteration, output the "
-    f"marker {AGENT_DONE_MARKER} and stop. Do not output anything after the marker. "
-    f"If there is truly nothing left to do and no future iteration could make "
-    f"further progress, output {AGENT_EXIT_MARKER} instead and stop. "
-    f"These markers MUST be the very last thing you output -- no text, no "
-    f"explanation, no whitespace after them."
-)
+AGENT_DONE_INSTRUCTION = f"""
+
+CRITICAL -- iteration lifecycle markers:
+
+{AGENT_DONE_MARKER} = "I finished my work for this iteration."
+{AGENT_EXIT_MARKER} = "There is nothing left to do. No future iteration can make progress."
+
+Rules:
+1. When you are done with your work, output ONE of these markers.
+2. You MUST NOT output ANYTHING after the marker. No text. No explanation. \
+No summary. No whitespace. The marker is the final token you produce.
+3. Any output after the marker is a protocol violation.
+"""
 
 
 class _StreamState:
