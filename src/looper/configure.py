@@ -133,9 +133,9 @@ def _configure_loop(existing: dict | None = None) -> dict:
         default=ex.get("success_condition", "") or "",
     ) or None
 
-    indefinite = Confirm.ask(
-        "Run indefinitely (ignore agent done signal)?",
-        default=ex.get("indefinite", False),
+    ignore_exit = Confirm.ask(
+        "Ignore agent exit signal (force all iterations)?",
+        default=ex.get("ignore_exit", False),
     )
 
     on_violation = Prompt.ask(
@@ -154,8 +154,8 @@ def _configure_loop(existing: dict | None = None) -> dict:
         loop["max_iterations"] = max_iterations
     if success_condition:
         loop["success_condition"] = success_condition
-    if indefinite:
-        loop["indefinite"] = True
+    if ignore_exit:
+        loop["ignore_exit"] = True
 
     return loop
 

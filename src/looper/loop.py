@@ -55,7 +55,6 @@ async def run_loop(
     multi_agent = agents is not None and len(agents) > 0
     effective_max = config.effective_max
     results: list[IterationResult] = []
-    previous_result: str | None = None
 
     try:
         for i in range(1, effective_max + 1):
@@ -81,7 +80,6 @@ async def run_loop(
                 enforcer=enforcer,
                 cwd=cwd,
                 model=iter_model,
-                previous_result=previous_result,
                 follow=follow,
             )
             result.agent_name = agent_name
@@ -101,11 +99,10 @@ async def run_loop(
 
             results.append(result)
             display.show_iteration_result(result)
-            previous_result = result.result_text
 
             # --- termination checks ---
-            if result.agent_signaled_done and not config.indefinite:
-                return results, "agent signaled completion"
+            if result.agent_signaled_exit and not config.ignore_exit:
+                return results, "agent signaled exit"
 
             if result.success_condition_met:
                 return results, f"success condition met: {config.success_condition}"

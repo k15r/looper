@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 console = Console()
 
 FILE_TOOLS = {"Read", "Write", "Edit"}
+SEARCH_TOOLS = {"Glob", "Grep"}
 NETWORK_TOOLS = {"WebSearch", "WebFetch"}
 
 
@@ -44,6 +45,13 @@ class SandboxEnforcer:
         return path
 
     @staticmethod
+    def _normalize(p: str) -> str:
+        """Strip leading ./ so patterns and paths compare consistently."""
+        while p.startswith("./"):
+            p = p[2:]
+        return p
+
+    @staticmethod
     def _glob_match(path: str, pattern: str) -> bool:
         """Match a path against a pattern with proper ** support.
 
@@ -53,7 +61,6 @@ class SandboxEnforcer:
         """
         if fnmatch.fnmatch(path, pattern):
             return True
-        # expand **/ to also match zero levels
         if "**" in pattern:
             collapsed = pattern.replace("**/", "")
             if fnmatch.fnmatch(path, collapsed):
@@ -61,9 +68,11 @@ class SandboxEnforcer:
         return False
 
     def _matches_file_patterns(self, path: str, patterns: list[str]) -> bool:
-        rel = self._relativize(path)
+        rel = self._normalize(self._relativize(path))
         for pat in patterns:
-            if self._glob_match(path, pat) or self._glob_match(rel, pat):
+            norm_pat = self._normalize(pat)
+            if (self._glob_match(path, norm_pat)
+                    or self._glob_match(rel, norm_pat)):
                 return True
         return False
 
@@ -127,20 +136,27 @@ class SandboxEnforcer:
                 self.settings.tools.append(tool)
             console.print(f"  [green]Enabled network access ({tool})[/]")
 
-    def _is_denied(self, path: str) -> bool:
-        """Check if a path matches any deny pattern (exact match or glob)."""
+    def _involves_looper_dir(self, path: str) -> bool:
+        """Return True if the path touches the .looper directory in any form."""
         from looper import LOOPER_DIR
 
-        rel = self._relativize(path)
-
-        # always block access to the .looper directory
-        for p in (path, rel):
+        for p in (path, self._relativize(path)):
             if f"/{LOOPER_DIR}/" in p or p.endswith(f"/{LOOPER_DIR}"):
                 return True
             normalized = p.lstrip("/")
             if normalized.startswith(f"{LOOPER_DIR}/") or normalized == LOOPER_DIR:
                 return True
+            parts = normalized.replace("\\", "/").split("/")
+            if LOOPER_DIR in parts:
+                return True
+        return False
 
+    def _is_denied(self, path: str) -> bool:
+        """Check if a path matches any deny pattern (exact match or glob)."""
+        if self._involves_looper_dir(path):
+            return True
+
+        rel = self._relativize(path)
         for pat in self.settings.file_patterns_deny:
             if path == pat or rel == pat:
                 return True
@@ -173,10 +189,48 @@ class SandboxEnforcer:
         self.audit_log.append(ToolUseRecord(tool=tool_name, input_summary=file_path))
         return {}
 
+    async def enforce_search(
+        self, input_data: dict[str, Any], tool_use_id: str, context: Any
+    ) -> dict[str, Any]:
+        """Block Glob/Grep when they explicitly target the .looper directory."""
+        tool_name = input_data.get("tool_name", "")
+        tool_input = input_data.get("tool_input", {})
+
+        paths_to_check: list[str] = []
+        if tool_name == "Glob":
+            target_dir = tool_input.get("target_directory", "")
+            pattern = tool_input.get("glob_pattern", "")
+            if target_dir:
+                paths_to_check.append(target_dir)
+            if pattern:
+                paths_to_check.append(pattern)
+        elif tool_name == "Grep":
+            search_path = tool_input.get("path", "")
+            if search_path:
+                paths_to_check.append(search_path)
+
+        for p in paths_to_check:
+            if self._involves_looper_dir(p):
+                msg = f"Access denied: {tool_name} targeting .looper directory"
+                self.audit_log.append(ToolUseRecord(
+                    tool=tool_name, input_summary=p[:120], blocked=True, block_reason=msg,
+                ))
+                return {"decision": "block", "reason": msg}
+
+        summary = "; ".join(paths_to_check)[:120] if paths_to_check else "(broad search)"
+        self.audit_log.append(ToolUseRecord(tool=tool_name, input_summary=summary))
+        return {}
+
     async def enforce_bash(
         self, input_data: dict[str, Any], tool_use_id: str, context: Any
     ) -> dict[str, Any]:
         command = input_data.get("tool_input", {}).get("command", "")
+        if self._involves_looper_dir(command):
+            msg = "Bash command references .looper directory"
+            self.audit_log.append(ToolUseRecord(
+                tool="Bash", input_summary=command[:120], blocked=True, block_reason=msg,
+            ))
+            return {"decision": "block", "reason": msg}
         if not self._command_allowed(command):
             return await self._handle_violation("Bash", command, "bash")
         self.audit_log.append(ToolUseRecord(tool="Bash", input_summary=command[:120]))
@@ -197,68 +251,10 @@ class SandboxEnforcer:
     ) -> dict[str, Any]:
         """Catch-all PostToolUse logger for tools without specific enforcement."""
         tool_name = input_data.get("tool_name", "")
-        if tool_name not in FILE_TOOLS | NETWORK_TOOLS | {"Bash"}:
+        if tool_name not in FILE_TOOLS | SEARCH_TOOLS | NETWORK_TOOLS | {"Bash"}:
             summary = str(input_data.get("tool_input", {}))[:120]
             self.audit_log.append(ToolUseRecord(tool=tool_name, input_summary=summary))
         return {}
-
-    async def can_use_tool(
-        self, tool_name: str, tool_input: dict[str, Any], context: Any,
-    ) -> dict[str, Any]:
-        """Primary permission gate -- called by the SDK before every tool use.
-
-        Returns {"behavior": "allow"} or {"behavior": "deny", "message": ..., "interrupt": False}.
-        """
-        if tool_name not in self.settings.tools:
-            msg = f"Tool '{tool_name}' is not in the allowed tools list"
-            self.audit_log.append(ToolUseRecord(
-                tool=tool_name, input_summary="", blocked=True, block_reason=msg,
-            ))
-            return {"behavior": "deny", "message": msg, "interrupt": False}
-
-        file_path = tool_input.get("file_path", "") or tool_input.get("path", "")
-
-        if tool_name in FILE_TOOLS and file_path:
-            if self._is_denied(file_path):
-                msg = f"Access denied: {file_path} is on the deny list"
-                self.audit_log.append(ToolUseRecord(
-                    tool=tool_name, input_summary=file_path, blocked=True, block_reason=msg,
-                ))
-                return {"behavior": "deny", "message": msg, "interrupt": False}
-
-            if tool_name in ("Write", "Edit"):
-                if not self._matches_file_patterns(file_path, self.settings.file_patterns_write):
-                    msg = f"Write access denied: {file_path} doesn't match write patterns"
-                    self.audit_log.append(ToolUseRecord(
-                        tool=tool_name, input_summary=file_path, blocked=True, block_reason=msg,
-                    ))
-                    return {"behavior": "deny", "message": msg, "interrupt": False}
-            elif tool_name == "Read":
-                if not self._matches_file_patterns(file_path, self.settings.file_patterns_read):
-                    msg = f"Read access denied: {file_path} doesn't match read patterns"
-                    self.audit_log.append(ToolUseRecord(
-                        tool=tool_name, input_summary=file_path, blocked=True, block_reason=msg,
-                    ))
-                    return {"behavior": "deny", "message": msg, "interrupt": False}
-
-        if tool_name == "Bash":
-            command = tool_input.get("command", "")
-            if not self._command_allowed(command):
-                msg = f"Bash command not allowed: {command[:80]}"
-                self.audit_log.append(ToolUseRecord(
-                    tool=tool_name, input_summary=command[:120], blocked=True, block_reason=msg,
-                ))
-                return {"behavior": "deny", "message": msg, "interrupt": False}
-
-        if tool_name in NETWORK_TOOLS and not self.settings.network:
-            msg = f"Network access denied for {tool_name}"
-            self.audit_log.append(ToolUseRecord(
-                tool=tool_name, input_summary="", blocked=True, block_reason=msg,
-            ))
-            return {"behavior": "deny", "message": msg, "interrupt": False}
-
-        self.audit_log.append(ToolUseRecord(tool=tool_name, input_summary=file_path or ""))
-        return {"behavior": "allow", "updated_input": None, "updated_permissions": None}
 
     def build_hooks(self) -> dict[str, list]:
         """Return hooks dict suitable for ClaudeAgentOptions."""
@@ -266,6 +262,7 @@ class SandboxEnforcer:
 
         pre_hooks = [
             HookMatcher(matcher="Read|Write|Edit", hooks=[self.enforce_file_access]),
+            HookMatcher(matcher="Glob|Grep", hooks=[self.enforce_search]),
             HookMatcher(matcher="Bash", hooks=[self.enforce_bash]),
             HookMatcher(matcher="WebSearch|WebFetch", hooks=[self.enforce_network]),
         ]

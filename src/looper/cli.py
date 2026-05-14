@@ -101,7 +101,7 @@ def _build_loop_config(cfg_data: dict, **cli_overrides) -> LoopConfig:
         success_condition=(
             cli_overrides.get("success_condition") or loop_section.get("success_condition")
         ),
-        indefinite=cli_overrides.get("indefinite") or loop_section.get("indefinite", False),
+        ignore_exit=cli_overrides.get("ignore_exit") or loop_section.get("ignore_exit", False),
         on_violation=cli_overrides.get("on_violation", ViolationMode.DENY),
     )
 
@@ -131,7 +131,7 @@ def run_cmd(
         None,
         "--model",
         "-m",
-        help="Claude model to use (single-agent mode).",
+        help="Claude model to use. In multi-agent mode, overrides all agents.",
     ),
     select_model: bool = typer.Option(
         False,
@@ -150,10 +150,10 @@ def run_cmd(
         "-s",
         help="Shell command; stop when exit code 0.",
     ),
-    indefinite: bool = typer.Option(
+    ignore_exit: bool = typer.Option(
         False,
-        "--indefinite",
-        help="Ignore agent done signal, run until max or Ctrl+C.",
+        "--ignore-exit",
+        help="Ignore agent exit signal; run until max iterations or Ctrl+C.",
     ),
     on_violation: ViolationMode = typer.Option(
         ViolationMode.DENY,
@@ -266,20 +266,23 @@ def run_cmd(
         work_dir = git_root
     console.print(f"[dim]Working directory: {work_dir}[/]")
 
-    # --- resolve model (single-agent only) ---
-    resolved_model: str | None = None
-    if not multi_agent:
-        resolved_model = _resolve_model(
-            model or cfg_data.get("model"),
-            select_model,
-        )
+    # --- resolve model ---
+    resolved_model = _resolve_model(
+        model or cfg_data.get("model"),
+        select_model,
+    )
+
+    if multi_agent and resolved_model:
+        console.print(f"[yellow]--model overrides all agents to: {resolved_model}[/]")
+        for a in agents:
+            a.model = resolved_model
 
     # --- loop config (CLI flags override config file) ---
     loop_config = _build_loop_config(
         cfg_data,
         max_iterations=max_iterations,
         success_condition=success_condition,
-        indefinite=indefinite,
+        ignore_exit=ignore_exit,
         on_violation=on_violation,
     )
 

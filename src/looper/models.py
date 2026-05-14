@@ -57,9 +57,9 @@ class LoopConfig(BaseModel):
         default=None,
         description="Shell command; loop stops when exit code is 0.",
     )
-    indefinite: bool = Field(
+    ignore_exit: bool = Field(
         default=False,
-        description="If true, agent completion signal is ignored.",
+        description="If true, agent exit signal is ignored; loop runs until max_iterations.",
     )
     on_violation: ViolationMode = Field(
         default=ViolationMode.DENY,
@@ -71,8 +71,6 @@ class LoopConfig(BaseModel):
         """Return the actual iteration limit, applying the safety cap."""
         if self.max_iterations is not None:
             return self.max_iterations
-        if self.indefinite:
-            return 999_999
         return 50
 
 
@@ -113,6 +111,7 @@ class AgentConfig(BaseModel):
 
 
 AGENT_DONE_MARKER = "[LOOPER:DONE]"
+AGENT_EXIT_MARKER = "[LOOPER:EXIT]"
 
 
 class ToolUseRecord(BaseModel):
@@ -131,6 +130,7 @@ class IterationResult(BaseModel):
     agent_name: str = ""
     result_text: str = ""
     agent_signaled_done: bool = False
+    agent_signaled_exit: bool = False
     tool_uses: list[ToolUseRecord] = Field(default_factory=list)
     commit_sha: Optional[str] = None
     success_condition_met: bool = False
