@@ -26,7 +26,7 @@ def run_configure(output_path: str = "looper.yaml") -> None:
     # --- agents: auto-split or manual ---
     console.print()
     mode = Prompt.ask(
-        "Agent setup: [s]plit a prompt automatically or [m]anual",
+        r"Agent setup: \[s]plit a prompt automatically or \[m]anual",
         choices=["s", "m"],
         default="s",
     )
