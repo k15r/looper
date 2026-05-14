@@ -89,17 +89,32 @@ def _get_file_tree(cwd: str | None, max_depth: int = 3, max_files: int = 200) ->
     return "\n".join(lines)
 
 
+def _pick_analysis_model() -> str:
+    """Pick a fast/cheap model for analysis from the available models."""
+    models = _fetch_available_models()
+    if models:
+        # prefer haiku variants (cheapest), then sonnet, then whatever is first
+        for keyword in ("haiku", "sonnet"):
+            for m in models:
+                if keyword in m.lower():
+                    return m
+        return models[0]
+    return "claude-sonnet-4-20250514"
+
+
 async def analyze_prompt(
     prompt: str, model: str | None = None, cwd: str | None = None,
 ) -> SandboxSettings:
     """Send the prompt to Claude for sandbox analysis and return suggested settings.
 
     Uses the Anthropic client directly (not the Agent SDK) since this is a
-    simple prompt -> JSON call with no tool use.
+    simple prompt -> JSON call with no tool use.  Always picks a fast/cheap
+    model for analysis rather than using the agent's own model.
     """
     from looper.retry import retry_sync
 
     client = get_anthropic_client()
+    analysis_model = model or _pick_analysis_model()
 
     user_content = prompt
     file_tree = _get_file_tree(cwd)
@@ -109,9 +124,11 @@ async def analyze_prompt(
             + file_tree
         )
 
+    logger.info("Sandbox analysis using model: %s", analysis_model)
+
     response = retry_sync(
         client.messages.create,
-        model=model or "claude-sonnet-4-20250514",
+        model=analysis_model,
         max_tokens=1024,
         system=ANALYSIS_SYSTEM_PROMPT,
         messages=[{"role": "user", "content": user_content}],
