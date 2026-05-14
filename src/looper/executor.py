@@ -124,6 +124,8 @@ async def run_iteration(
     options = ClaudeAgentOptions(
         allowed_tools=enforcer.settings.tools,
         hooks=enforcer.build_hooks(),
+        can_use_tool=enforcer.can_use_tool,
+        permission_mode="bypassPermissions",
         cwd=cwd,
         include_partial_messages=True,
     )

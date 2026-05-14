@@ -202,6 +202,64 @@ class SandboxEnforcer:
             self.audit_log.append(ToolUseRecord(tool=tool_name, input_summary=summary))
         return {}
 
+    async def can_use_tool(
+        self, tool_name: str, tool_input: dict[str, Any], context: Any,
+    ) -> dict[str, Any]:
+        """Primary permission gate -- called by the SDK before every tool use.
+
+        Returns {"behavior": "allow"} or {"behavior": "deny", "message": ..., "interrupt": False}.
+        """
+        if tool_name not in self.settings.tools:
+            msg = f"Tool '{tool_name}' is not in the allowed tools list"
+            self.audit_log.append(ToolUseRecord(
+                tool=tool_name, input_summary="", blocked=True, block_reason=msg,
+            ))
+            return {"behavior": "deny", "message": msg, "interrupt": False}
+
+        file_path = tool_input.get("file_path", "") or tool_input.get("path", "")
+
+        if tool_name in FILE_TOOLS and file_path:
+            if self._is_denied(file_path):
+                msg = f"Access denied: {file_path} is on the deny list"
+                self.audit_log.append(ToolUseRecord(
+                    tool=tool_name, input_summary=file_path, blocked=True, block_reason=msg,
+                ))
+                return {"behavior": "deny", "message": msg, "interrupt": False}
+
+            if tool_name in ("Write", "Edit"):
+                if not self._matches_file_patterns(file_path, self.settings.file_patterns_write):
+                    msg = f"Write access denied: {file_path} doesn't match write patterns"
+                    self.audit_log.append(ToolUseRecord(
+                        tool=tool_name, input_summary=file_path, blocked=True, block_reason=msg,
+                    ))
+                    return {"behavior": "deny", "message": msg, "interrupt": False}
+            elif tool_name == "Read":
+                if not self._matches_file_patterns(file_path, self.settings.file_patterns_read):
+                    msg = f"Read access denied: {file_path} doesn't match read patterns"
+                    self.audit_log.append(ToolUseRecord(
+                        tool=tool_name, input_summary=file_path, blocked=True, block_reason=msg,
+                    ))
+                    return {"behavior": "deny", "message": msg, "interrupt": False}
+
+        if tool_name == "Bash":
+            command = tool_input.get("command", "")
+            if not self._command_allowed(command):
+                msg = f"Bash command not allowed: {command[:80]}"
+                self.audit_log.append(ToolUseRecord(
+                    tool=tool_name, input_summary=command[:120], blocked=True, block_reason=msg,
+                ))
+                return {"behavior": "deny", "message": msg, "interrupt": False}
+
+        if tool_name in NETWORK_TOOLS and not self.settings.network:
+            msg = f"Network access denied for {tool_name}"
+            self.audit_log.append(ToolUseRecord(
+                tool=tool_name, input_summary="", blocked=True, block_reason=msg,
+            ))
+            return {"behavior": "deny", "message": msg, "interrupt": False}
+
+        self.audit_log.append(ToolUseRecord(tool=tool_name, input_summary=file_path or ""))
+        return {"behavior": "allow", "updated_input": None, "updated_permissions": None}
+
     def build_hooks(self) -> dict[str, list]:
         """Return hooks dict suitable for ClaudeAgentOptions."""
         from claude_agent_sdk import HookMatcher
