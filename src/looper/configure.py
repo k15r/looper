@@ -25,6 +25,31 @@ def _ask_file_path(label: str, default: str = "") -> str:
     return pt_prompt(f"{label}: ", completer=_path_completer, default=default).strip()
 
 
+def _edit_in_editor(content: str, suffix: str = ".md") -> str:
+    """Open content in $EDITOR and return the edited text."""
+    import os
+    import subprocess
+    import tempfile
+
+    editor = os.environ.get("EDITOR") or os.environ.get("VISUAL") or "vi"
+
+    with tempfile.NamedTemporaryFile(suffix=suffix, mode="w", delete=False) as f:
+        f.write(content)
+        tmp_path = f.name
+
+    try:
+        subprocess.run([editor, tmp_path], check=True)
+        return Path(tmp_path).read_text()
+    except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+        console.print(f"[red]Editor failed: {exc}[/]")
+        return content
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+
 def load_config(config_path: str = DEFAULT_OUTPUT) -> dict:
     """Load an existing config, returning {} if the file doesn't exist."""
     p = Path(config_path)
@@ -160,11 +185,19 @@ def _reconfigure_agents(
             console.print(f"  [dim]Prompt:[/] {prev_prompt[:120]}...")
 
         if Confirm.ask("  Edit prompt?", default=False):
-            pf = _ask_file_path("  Prompt file path (leave blank for inline)", default=prev_pf)
-            if pf:
-                agent: dict = {"name": name, "prompt_file": pf}
+            if prev_pf:
+                prev_content = Path(prev_pf).read_text() if Path(prev_pf).exists() else ""
+                edited = _edit_in_editor(prev_content).strip()
+                if edited != prev_content.strip():
+                    Path(prev_pf).write_text(edited + "\n")
+                    console.print(f"  [dim]Updated {prev_pf}[/]")
+                agent: dict = {"name": name, "prompt_file": prev_pf}
+            elif prev_prompt:
+                edited = _edit_in_editor(prev_prompt).strip()
+                agent = {"name": name, "prompt": edited}
             else:
-                agent = {"name": name, "prompt": Prompt.ask("  Prompt", default=prev_prompt)}
+                edited = _edit_in_editor("").strip()
+                agent = {"name": name, "prompt": edited}
         else:
             agent = {"name": name}
             if prev_pf:
@@ -254,9 +287,9 @@ def _configure_agents_from_split(output_path: str) -> list[dict]:
         if choice == "e":
             console.print(f"\n[bold cyan]--- {name} ---[/]")
             name = Prompt.ask("Agent name", default=name)
-            console.print(f"  [dim]Current prompt:[/] {prompt[:120]}...")
+            console.print(f"  [dim]Prompt:[/] {prompt[:120]}...")
             if Confirm.ask("  Edit prompt?", default=False):
-                prompt = Prompt.ask("  New prompt")
+                prompt = _edit_in_editor(prompt).strip()
             weight_str = Prompt.ask("  Weight", default=str(weight))
             weight = float(weight_str)
             if suggested_model:
@@ -351,11 +384,11 @@ def _configure_one_agent(index: int) -> dict:
 
     agent: dict = {"name": name}
 
-    prompt_file = _ask_file_path("Prompt file path (leave blank for inline)")
+    prompt_file = _ask_file_path("Prompt file path (leave blank to open editor)")
     if prompt_file:
         agent["prompt_file"] = prompt_file
     else:
-        agent["prompt"] = Prompt.ask("Prompt")
+        agent["prompt"] = _edit_in_editor("").strip()
 
     model = _pick_model()
     if model:
