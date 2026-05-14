@@ -5,8 +5,7 @@ from __future__ import annotations
 import json
 import logging
 
-from claude_agent_sdk import ClaudeAgentOptions, query
-
+from looper.client import get_anthropic_client
 from looper.models import SandboxSettings
 
 logger = logging.getLogger(__name__)
@@ -39,19 +38,21 @@ Rules:
 
 
 async def analyze_prompt(prompt: str, model: str | None = None) -> SandboxSettings:
-    """Send the prompt to Claude for sandbox analysis and return suggested settings."""
-    options = ClaudeAgentOptions(
-        allowed_tools=[],
-        system_prompt=ANALYSIS_SYSTEM_PROMPT,
+    """Send the prompt to Claude for sandbox analysis and return suggested settings.
+
+    Uses the Anthropic client directly (not the Agent SDK) since this is a
+    simple prompt -> JSON call with no tool use.
+    """
+    client = get_anthropic_client()
+
+    response = client.messages.create(
+        model=model or "claude-sonnet-4-20250514",
+        max_tokens=1024,
+        system=ANALYSIS_SYSTEM_PROMPT,
+        messages=[{"role": "user", "content": prompt}],
     )
-    if model:
-        options.model = model
 
-    result_text = ""
-    async for message in query(prompt=prompt, options=options):
-        if hasattr(message, "result"):
-            result_text = message.result
-
+    result_text = response.content[0].text if response.content else ""
     return _parse_settings(result_text)
 
 
