@@ -26,7 +26,7 @@ def show_sandbox_for_approval(settings: SandboxSettings) -> SandboxSettings | No
     console.print()
 
     choice = Prompt.ask(
-        "[bold][a]pprove[/] / [e]dit / [r]eject",
+        r"\[a]pprove / \[e]dit / \[r]eject",
         choices=["a", "e", "r"],
         default="a",
     )

@@ -58,7 +58,7 @@ class SandboxEnforcer:
             console.print()
             console.print(f"[bold yellow]Sandbox violation:[/] {tool} -> {detail}")
             choice = Prompt.ask(
-                "[a]llow once / [u]pdate sandbox / [d]eny",
+                r"\[a]llow once / \[u]pdate sandbox / \[d]eny",
                 choices=["a", "u", "d"],
                 default="d",
             )
