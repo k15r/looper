@@ -26,6 +26,62 @@ AGENT_DONE_INSTRUCTION = (
 )
 
 
+class _StreamState:
+    """Track state across streaming events."""
+
+    def __init__(self, follow: bool):
+        self.follow = follow
+        self.in_tool = False
+        self.in_thinking = False
+
+    def handle(self, message: StreamEvent) -> None:
+        event = message.event
+        event_type = event.get("type")
+
+        if event_type == "content_block_start":
+            self._on_block_start(event)
+        elif event_type == "content_block_delta":
+            self._on_delta(event)
+        elif event_type == "content_block_stop":
+            self._on_block_stop()
+
+    def _on_block_start(self, event: dict) -> None:
+        cb = event.get("content_block", {})
+        cb_type = cb.get("type")
+
+        if cb_type == "tool_use":
+            self.in_tool = True
+            tool_name = cb.get("name", "?")
+            console.print(f"\n  [dim][bold]{tool_name}[/bold][/dim] ", end="")
+        elif cb_type == "thinking":
+            self.in_thinking = True
+            if not self.follow:
+                console.print("  [dim]thinking...[/dim]", end="")
+
+    def _on_delta(self, event: dict) -> None:
+        delta = event.get("delta", {})
+        delta_type = delta.get("type")
+
+        if delta_type == "thinking_delta":
+            if self.follow:
+                console.print(delta.get("thinking", ""), end="", style="dim")
+        elif delta_type == "text_delta" and not self.in_tool:
+            sys.stdout.write(delta.get("text", ""))
+            sys.stdout.flush()
+        elif delta_type == "input_json_delta" and self.in_tool:
+            if self.follow:
+                console.print(delta.get("partial_json", ""), end="", style="dim")
+
+    def _on_block_stop(self) -> None:
+        if self.in_tool:
+            console.print(" [green]done[/green]")
+            self.in_tool = False
+        elif self.in_thinking:
+            if not self.follow:
+                console.print()
+            self.in_thinking = False
+
+
 async def run_iteration(
     prompt: str,
     iteration: int,
@@ -35,7 +91,12 @@ async def run_iteration(
     previous_result: str | None = None,
     follow: bool = False,
 ) -> IterationResult:
-    """Execute one iteration of the prompt and return the result."""
+    """Execute one iteration of the prompt and return the result.
+
+    Streaming is always enabled so the user sees progress. The `follow`
+    flag controls verbosity: with follow, thinking blocks stream fully;
+    without follow, they collapse to '[thinking...]'.
+    """
     full_prompt = prompt + AGENT_DONE_INSTRUCTION
 
     if previous_result and iteration > 1:
@@ -45,32 +106,21 @@ async def run_iteration(
         allowed_tools=enforcer.settings.tools,
         hooks=enforcer.build_hooks(),
         cwd=cwd,
+        include_partial_messages=True,
     )
-    if follow:
-        options.include_partial_messages = True
     if model:
         options.model = model
 
+    state = _StreamState(follow=follow)
     result_text = ""
-    in_tool = False
 
     async for message in query(prompt=full_prompt, options=options):
-        if follow and isinstance(message, StreamEvent):
-            _handle_stream_event(message, in_tool)
-            event = message.event
-            event_type = event.get("type")
-            if event_type == "content_block_start":
-                cb = event.get("content_block", {})
-                if cb.get("type") == "tool_use":
-                    in_tool = True
-            elif event_type == "content_block_stop":
-                in_tool = False
-
-        if isinstance(message, ResultMessage):
+        if isinstance(message, StreamEvent):
+            state.handle(message)
+        elif isinstance(message, ResultMessage):
             result_text = message.result
-            if follow:
-                sys.stdout.write("\n")
-                sys.stdout.flush()
+            sys.stdout.write("\n")
+            sys.stdout.flush()
         elif hasattr(message, "result"):
             result_text = message.result
 
@@ -82,25 +132,3 @@ async def run_iteration(
         agent_signaled_done=agent_done,
         tool_uses=list(enforcer.audit_log),
     )
-
-
-def _handle_stream_event(message: StreamEvent, in_tool: bool) -> None:
-    """Print streaming events to the terminal."""
-    event = message.event
-    event_type = event.get("type")
-
-    if event_type == "content_block_start":
-        cb = event.get("content_block", {})
-        if cb.get("type") == "tool_use":
-            tool_name = cb.get("name", "?")
-            console.print(f"\n  [dim][bold]{tool_name}[/bold][/dim] ", end="")
-    elif event_type == "content_block_delta":
-        delta = event.get("delta", {})
-        if delta.get("type") == "text_delta" and not in_tool:
-            sys.stdout.write(delta.get("text", ""))
-            sys.stdout.flush()
-        elif delta.get("type") == "input_json_delta" and in_tool:
-            console.print(delta.get("partial_json", ""), end="", style="dim")
-    elif event_type == "content_block_stop":
-        if in_tool:
-            console.print(" [green]done[/green]")
