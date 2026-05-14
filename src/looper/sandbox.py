@@ -96,6 +96,15 @@ class SandboxEnforcer:
 
     def _is_denied(self, path: str) -> bool:
         """Check if a path matches any deny pattern (exact match or glob)."""
+        from looper import LOOPER_DIR
+
+        # always block access to the .looper directory
+        if f"/{LOOPER_DIR}/" in path or path.endswith(f"/{LOOPER_DIR}"):
+            return True
+        normalized = path.lstrip("/")
+        if normalized.startswith(f"{LOOPER_DIR}/") or normalized == LOOPER_DIR:
+            return True
+
         for pat in self.settings.file_patterns_deny:
             if path == pat or fnmatch.fnmatch(path, pat):
                 return True

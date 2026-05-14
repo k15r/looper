@@ -47,8 +47,10 @@ def _render_settings(settings: SandboxSettings) -> None:
     table.add_row("Read patterns", "\n".join(settings.file_patterns_read) or "(none)")
     table.add_row("Write patterns", "\n".join(settings.file_patterns_write) or "(none)")
     table.add_row("Bash allow list", "\n".join(settings.bash_allow_list) or "(none)")
+    deny_lines = [".looper/** (always blocked)"]
     if settings.file_patterns_deny:
-        table.add_row("Deny patterns", "\n".join(settings.file_patterns_deny))
+        deny_lines.extend(settings.file_patterns_deny)
+    table.add_row("Deny patterns", "\n".join(deny_lines))
     table.add_row("Network", "yes" if settings.network else "no")
     table.add_row("Risk assessment", settings.risk_assessment or "(none)")
 
