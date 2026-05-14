@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 from rich.console import Console
-from rich.prompt import Confirm, IntPrompt, Prompt
+from rich.prompt import Confirm, Prompt
 
 console = Console()
 
@@ -65,13 +65,16 @@ def _configure_loop() -> dict:
 def _configure_agents() -> list[dict]:
     console.print()
     console.print("[bold]Agent configuration[/]")
-    num_agents = IntPrompt.ask("How many agents?", default=1)
 
     agents: list[dict] = []
-    for i in range(1, num_agents + 1):
+    index = 1
+    while True:
         console.print()
-        console.print(f"[bold cyan]--- Agent {i} ---[/]")
-        agents.append(_configure_one_agent(i))
+        console.print(f"[bold cyan]--- Agent {index} ---[/]")
+        agents.append(_configure_one_agent(index))
+        index += 1
+        if not Confirm.ask("Add another agent?", default=False):
+            break
 
     return agents
 
@@ -79,37 +82,26 @@ def _configure_agents() -> list[dict]:
 def _configure_one_agent(index: int) -> dict:
     name = Prompt.ask("Agent name", default=f"agent-{index}")
 
-    prompt_source = Prompt.ask(
-        "Prompt source: [i]nline or [f]ile",
-        choices=["i", "f"],
-        default="f",
-    )
-
     agent: dict = {"name": name}
 
-    if prompt_source == "i":
-        agent["prompt"] = Prompt.ask("Prompt text")
+    # prompt: file or inline
+    prompt_file = Prompt.ask("Prompt file path (leave blank for inline)", default="")
+    if prompt_file:
+        agent["prompt_file"] = prompt_file
     else:
-        agent["prompt_file"] = Prompt.ask("Path to prompt file")
+        agent["prompt"] = Prompt.ask("Prompt")
 
-    # model selection
-    pick_model = Confirm.ask("Select model interactively?", default=True)
-    if pick_model:
-        model = _pick_model()
-        if model:
-            agent["model"] = model
-    else:
-        model_str = Prompt.ask("Model name (leave blank for default)", default="")
-        if model_str:
-            agent["model"] = model_str
+    # model
+    model = _pick_model()
+    if model:
+        agent["model"] = model
 
     # weight
-    weight_str = Prompt.ask("Weight (relative probability)", default="1")
+    weight_str = Prompt.ask("Activation probability weight", default="1")
     agent["weight"] = float(weight_str)
 
     # sandbox
-    configure_sandbox = Confirm.ask("Configure sandbox settings?", default=False)
-    if configure_sandbox:
+    if Confirm.ask("Configure sandbox?", default=False):
         agent["sandbox"] = _configure_sandbox()
 
     return agent
