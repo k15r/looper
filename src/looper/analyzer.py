@@ -56,6 +56,68 @@ async def analyze_prompt(prompt: str, model: str | None = None) -> SandboxSettin
     return _parse_settings(result_text)
 
 
+SPLIT_SYSTEM_PROMPT = """\
+You are a task decomposition expert for an autonomous coding agent system.
+
+Given a user's task prompt, split it into independent sub-tasks that can be \
+performed by separate agents in a loop. Each agent will be activated randomly \
+based on a probability weight.
+
+Respond with ONLY a JSON array (no markdown fences) where each element is:
+
+{
+  "name": "short-kebab-case-name",
+  "prompt": "A complete, self-contained prompt for this sub-agent. Rephrase \
+the relevant portion of the original prompt so the agent can work independently \
+without seeing the other agents' prompts.",
+  "suggested_weight": 1
+}
+
+Rules:
+- Each sub-agent prompt must be fully self-contained and actionable on its own.
+- Split by logical concern (e.g. documentation vs testing vs refactoring).
+- Use suggested_weight to indicate relative importance (higher = more likely).
+- Aim for 2-5 agents. Don't over-split simple tasks.
+- Preserve all relevant context from the original prompt in each sub-prompt.
+"""
+
+
+def split_prompt(prompt: str, model: str | None = None) -> list[dict]:
+    """Ask Claude to decompose a prompt into sub-agent definitions.
+
+    Returns a list of dicts with keys: name, prompt, suggested_weight.
+    """
+    client = get_anthropic_client()
+
+    response = client.messages.create(
+        model=model or "claude-sonnet-4-20250514",
+        max_tokens=4096,
+        system=SPLIT_SYSTEM_PROMPT,
+        messages=[{"role": "user", "content": prompt}],
+    )
+
+    raw = response.content[0].text if response.content else "[]"
+    return _parse_split(raw)
+
+
+def _parse_split(raw: str) -> list[dict]:
+    """Parse Claude's JSON array of sub-agent definitions."""
+    raw = raw.strip()
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[1] if "\n" in raw else raw[3:]
+    if raw.endswith("```"):
+        raw = raw[: raw.rfind("```")]
+
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, list):
+            raise ValueError("Expected a JSON array")
+        return data
+    except (json.JSONDecodeError, ValueError) as exc:
+        logger.warning("Failed to parse split response: %s", exc)
+        return []
+
+
 def _parse_settings(raw: str) -> SandboxSettings:
     """Parse Claude's JSON response into SandboxSettings, with fallback defaults."""
     raw = raw.strip()

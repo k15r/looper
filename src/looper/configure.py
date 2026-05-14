@@ -6,7 +6,9 @@ from pathlib import Path
 
 import yaml
 from rich.console import Console
+from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
+from rich.table import Table
 
 console = Console()
 
@@ -21,8 +23,18 @@ def run_configure(output_path: str = "looper.yaml") -> None:
     # --- loop settings ---
     config["loop"] = _configure_loop()
 
-    # --- agents ---
-    config["agents"] = _configure_agents()
+    # --- agents: auto-split or manual ---
+    console.print()
+    mode = Prompt.ask(
+        "Agent setup: [s]plit a prompt automatically or [m]anual",
+        choices=["s", "m"],
+        default="s",
+    )
+
+    if mode == "s":
+        config["agents"] = _configure_agents_from_split(output_path)
+    else:
+        config["agents"] = _configure_agents_manual()
 
     # --- write ---
     console.print()
@@ -62,9 +74,110 @@ def _configure_loop() -> dict:
     return loop
 
 
-def _configure_agents() -> list[dict]:
+# ---------------------------------------------------------------------------
+# Auto-split: one big prompt -> LLM splits into sub-agents
+# ---------------------------------------------------------------------------
+
+
+def _configure_agents_from_split(output_path: str) -> list[dict]:
     console.print()
-    console.print("[bold]Agent configuration[/]")
+    console.print("[bold]Auto-split: provide one prompt and the LLM will decompose it[/]")
+
+    prompt_file = Prompt.ask("Prompt file path (leave blank for inline)", default="")
+    if prompt_file:
+        prompt_text = Path(prompt_file).read_text().strip()
+    else:
+        prompt_text = Prompt.ask("Prompt")
+
+    console.print("[bold]Splitting prompt into sub-agents...[/]")
+    from looper.analyzer import split_prompt
+
+    suggestions = split_prompt(prompt_text)
+    if not suggestions:
+        console.print("[red]Failed to split prompt. Falling back to manual setup.[/]")
+        return _configure_agents_manual()
+
+    # show the suggestions
+    _show_split_suggestions(suggestions)
+
+    choice = Prompt.ask(
+        r"\[a]ccept / \[e]dit individually / \[r]estart manually",
+        choices=["a", "e", "r"],
+        default="a",
+    )
+
+    if choice == "r":
+        return _configure_agents_manual()
+
+    # determine prompts directory next to the output config
+    prompts_dir = Path(output_path).parent / "prompts"
+    prompts_dir.mkdir(exist_ok=True)
+
+    agents: list[dict] = []
+    for s in suggestions:
+        name = s.get("name", f"agent-{len(agents) + 1}")
+        prompt = s.get("prompt", "")
+        weight = s.get("suggested_weight", 1)
+
+        if choice == "e":
+            console.print(f"\n[bold cyan]--- {name} ---[/]")
+            name = Prompt.ask("Agent name", default=name)
+            console.print(f"  [dim]Current prompt:[/] {prompt[:120]}...")
+            if Confirm.ask("  Edit prompt?", default=False):
+                prompt = Prompt.ask("  New prompt")
+            weight_str = Prompt.ask("  Weight", default=str(weight))
+            weight = float(weight_str)
+
+        # write the sub-agent prompt to a file
+        prompt_path = prompts_dir / f"{name}.md"
+        prompt_path.write_text(prompt + "\n")
+        console.print(f"  [dim]Wrote {prompt_path}[/]")
+
+        agent: dict = {
+            "name": name,
+            "prompt_file": str(prompt_path),
+            "weight": weight,
+        }
+
+        # model selection per agent
+        model = _pick_model()
+        if model:
+            agent["model"] = model
+
+        agents.append(agent)
+
+    return agents
+
+
+def _show_split_suggestions(suggestions: list[dict]) -> None:
+    table = Table(title="Suggested Agent Split", show_lines=True)
+    table.add_column("#", style="bold", width=3)
+    table.add_column("Name", style="cyan", width=20)
+    table.add_column("Weight", width=8)
+    table.add_column("Prompt")
+
+    for i, s in enumerate(suggestions, 1):
+        prompt_preview = s.get("prompt", "")[:100]
+        if len(s.get("prompt", "")) > 100:
+            prompt_preview += "..."
+        table.add_row(
+            str(i),
+            s.get("name", "?"),
+            str(s.get("suggested_weight", 1)),
+            prompt_preview,
+        )
+
+    console.print(Panel(table))
+
+
+# ---------------------------------------------------------------------------
+# Manual: add agents one by one
+# ---------------------------------------------------------------------------
+
+
+def _configure_agents_manual() -> list[dict]:
+    console.print()
+    console.print("[bold]Manual agent configuration[/]")
 
     agents: list[dict] = []
     index = 1
@@ -84,27 +197,28 @@ def _configure_one_agent(index: int) -> dict:
 
     agent: dict = {"name": name}
 
-    # prompt: file or inline
     prompt_file = Prompt.ask("Prompt file path (leave blank for inline)", default="")
     if prompt_file:
         agent["prompt_file"] = prompt_file
     else:
         agent["prompt"] = Prompt.ask("Prompt")
 
-    # model
     model = _pick_model()
     if model:
         agent["model"] = model
 
-    # weight
     weight_str = Prompt.ask("Activation probability weight", default="1")
     agent["weight"] = float(weight_str)
 
-    # sandbox
     if Confirm.ask("Configure sandbox?", default=False):
         agent["sandbox"] = _configure_sandbox()
 
     return agent
+
+
+# ---------------------------------------------------------------------------
+# Shared helpers
+# ---------------------------------------------------------------------------
 
 
 def _pick_model() -> str | None:
