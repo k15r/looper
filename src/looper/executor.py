@@ -6,7 +6,7 @@ import logging
 
 from claude_agent_sdk import ClaudeAgentOptions, query
 
-from looper.models import AGENT_DONE_MARKER, IterationResult, SandboxSettings
+from looper.models import AGENT_DONE_MARKER, IterationResult
 from looper.sandbox import SandboxEnforcer
 
 logger = logging.getLogger(__name__)
@@ -25,7 +25,6 @@ AGENT_DONE_INSTRUCTION = (
 async def run_iteration(
     prompt: str,
     iteration: int,
-    sandbox: SandboxSettings,
     enforcer: SandboxEnforcer,
     cwd: str,
     model: str | None = None,
@@ -38,7 +37,7 @@ async def run_iteration(
         full_prompt = CONTINUATION_PREFIX + previous_result + "\n\n" + full_prompt
 
     options = ClaudeAgentOptions(
-        allowed_tools=sandbox.tools,
+        allowed_tools=enforcer.settings.tools,
         hooks=enforcer.build_hooks(),
         cwd=cwd,
     )

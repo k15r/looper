@@ -8,7 +8,7 @@ import subprocess
 
 from looper import display, git_ops
 from looper.executor import run_iteration
-from looper.models import IterationResult, LoopConfig, SandboxSettings, ViolationMode
+from looper.models import IterationResult, LoopConfig, SandboxSettings
 from looper.sandbox import SandboxEnforcer
 
 logger = logging.getLogger(__name__)
@@ -51,7 +51,6 @@ async def run_loop(
             result = await run_iteration(
                 prompt=prompt,
                 iteration=i,
-                sandbox=sandbox,
                 enforcer=enforcer,
                 cwd=cwd,
                 model=model,
