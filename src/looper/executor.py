@@ -134,6 +134,9 @@ async def run_iteration(
 
     from looper.retry import retry_async_generator
 
+    async def _prompt_iter():
+        yield full_prompt
+
     state = _StreamState(follow=follow)
     result_text = ""
 
@@ -149,7 +152,7 @@ async def run_iteration(
             result_text = message.result
 
     await retry_async_generator(
-        lambda: query(prompt=full_prompt, options=options),
+        lambda: query(prompt=_prompt_iter(), options=options),
         _handle,
     )
 
