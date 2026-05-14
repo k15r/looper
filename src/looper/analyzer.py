@@ -84,13 +84,21 @@ rephrased at the top of the sub-prompt
    - The result must be a complete, self-contained prompt that makes sense on \
 its own without any other context
 
+4. SUGGEST A MODEL for each sub-agent based on task complexity:
+   - Use a smaller/faster model for simple, repetitive, or mechanical tasks \
+(e.g. linting, formatting, simple docs)
+   - Use a larger/more capable model for tasks requiring deep reasoning, \
+architecture decisions, or complex refactoring
+   - The available models will be listed in the user message.
+
 Respond with ONLY a JSON array (no markdown fences) where each element is:
 
 {
   "name": "short-kebab-case-name",
   "prompt": "The complete sub-agent prompt including all shared context + \
 the specific task for this agent.",
-  "suggested_weight": 1
+  "suggested_weight": 1,
+  "suggested_model": "model-id-from-available-list"
 }
 
 Rules:
@@ -100,25 +108,44 @@ Rules:
 and context without seeing the original combined prompt.
 - Split by logical concern (e.g. documentation vs testing vs refactoring).
 - Use suggested_weight to indicate relative importance (higher = more likely).
+- Pick the most cost-effective model that can handle each task well.
 - Aim for 2-5 agents. Don't over-split simple tasks.
 """
+
+
+def _fetch_available_models() -> list[str]:
+    """Fetch model IDs from the API for the splitter to choose from."""
+    try:
+        client = get_anthropic_client()
+        page = client.models.list(limit=50)
+        return [m.id for m in page.data]
+    except Exception:
+        return []
 
 
 def split_prompt(prompt: str, model: str | None = None) -> list[dict]:
     """Ask Claude to decompose a prompt into sub-agent definitions.
 
-    Returns a list of dicts with keys: name, prompt, suggested_weight.
+    Returns a list of dicts with keys: name, prompt, suggested_weight, suggested_model.
     """
     from looper.retry import retry_sync
 
     client = get_anthropic_client()
+
+    available_models = _fetch_available_models()
+    models_section = ""
+    if available_models:
+        models_list = "\n".join(f"- {m}" for m in available_models)
+        models_section = f"\n\nAvailable models:\n{models_list}"
+
+    user_message = prompt + models_section
 
     response = retry_sync(
         client.messages.create,
         model=model or "claude-sonnet-4-20250514",
         max_tokens=4096,
         system=SPLIT_SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": prompt}],
+        messages=[{"role": "user", "content": user_message}],
     )
 
     raw = response.content[0].text if response.content else "[]"

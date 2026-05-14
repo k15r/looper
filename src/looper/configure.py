@@ -118,6 +118,7 @@ def _configure_agents_from_split(output_path: str) -> list[dict]:
         name = s.get("name", f"agent-{len(agents) + 1}")
         prompt = s.get("prompt", "")
         weight = s.get("suggested_weight", 1)
+        suggested_model = s.get("suggested_model", "")
 
         if choice == "e":
             console.print(f"\n[bold cyan]--- {name} ---[/]")
@@ -127,6 +128,18 @@ def _configure_agents_from_split(output_path: str) -> list[dict]:
                 prompt = Prompt.ask("  New prompt")
             weight_str = Prompt.ask("  Weight", default=str(weight))
             weight = float(weight_str)
+            if suggested_model:
+                console.print(f"  [dim]Suggested model:[/] {suggested_model}")
+                if Confirm.ask("  Use suggested model?", default=True):
+                    model = suggested_model
+                else:
+                    model = _pick_model()
+            else:
+                model = _pick_model()
+        else:
+            model = suggested_model or None
+            if not model:
+                model = _pick_model()
 
         # write the sub-agent prompt to a file
         prompt_path = prompts_dir / f"{name}.md"
@@ -139,8 +152,6 @@ def _configure_agents_from_split(output_path: str) -> list[dict]:
             "weight": weight,
         }
 
-        # model selection per agent
-        model = _pick_model()
         if model:
             agent["model"] = model
 
@@ -153,6 +164,7 @@ def _show_split_suggestions(suggestions: list[dict]) -> None:
     table = Table(title="Suggested Agent Split", show_lines=True)
     table.add_column("#", style="bold", width=3)
     table.add_column("Name", style="cyan", width=20)
+    table.add_column("Model", width=28)
     table.add_column("Weight", width=8)
     table.add_column("Prompt")
 
@@ -163,6 +175,7 @@ def _show_split_suggestions(suggestions: list[dict]) -> None:
         table.add_row(
             str(i),
             s.get("name", "?"),
+            s.get("suggested_model", "(none)"),
             str(s.get("suggested_weight", 1)),
             prompt_preview,
         )
