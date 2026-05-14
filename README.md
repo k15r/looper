@@ -12,6 +12,8 @@ termination conditions after each iteration.
 uv sync
 ```
 
+Requires Python 3.10+.
+
 ## Usage
 
 ### Single-agent mode
@@ -26,8 +28,8 @@ uv run looper run "refactor all functions to use type hints" --max-iterations 5
 # Stop when a command succeeds
 uv run looper run "make all tests pass" --success-condition "pytest"
 
-# Run indefinitely (agent completion signal ignored)
-uv run looper run "continuously lint and fix" --indefinite
+# Ignore the agent's exit signal, run until max iterations or Ctrl+C
+uv run looper run "continuously lint and fix" --ignore-exit
 
 # Pick a specific model
 uv run looper run "add docstrings" --model claude-sonnet-4-20250514
@@ -40,6 +42,9 @@ uv run looper run "fix bugs" --follow
 
 # Read prompt from file
 uv run looper run -f task.md --follow
+
+# Preview without executing
+uv run looper run "fix bugs" --dry-run
 ```
 
 ### Multi-agent mode
@@ -78,10 +83,9 @@ loop:
   on_violation: ask
   follow: true
 
-deny_prompt_files:
-  - .looper/prompts/_source_task.md
-  - .looper/prompts/documenter.md
-  - .looper/prompts/linter.md
+setup:
+  name: prep
+  prompt_file: .looper/prompts/prep.md
 
 agents:
   - name: documenter
@@ -104,32 +108,112 @@ agents:
     prompt: "Add missing unit tests"
     model: anthropic--claude-4.5-haiku
     weight: 25
+
+teardown:
+  name: validate
+  prompt_file: .looper/prompts/validate.md
 ```
 
-## Options (run)
+### Setup and teardown hooks
+
+Each iteration can optionally run a **setup** agent before the main agent and a
+**teardown** agent after it. These are independent agent invocations with their
+own prompts and sandbox settings -- they share no conversation context with the
+main agent or each other. Coordination happens via the filesystem.
+
+Typical uses:
+- **Setup**: pull latest changes, update a queue file, mark the next work item as in-progress.
+- **Teardown**: run linters/tests, revert if failing, update a tracking file.
+
+### Prompt refinement
+
+The `refine` command opens an interactive conversation with Claude to improve
+your prompts before running them.
+
+```bash
+# Refine a single prompt
+uv run looper refine "document all exported functions"
+
+# Refine from a file
+uv run looper refine -f task.md -o task-refined.md
+
+# Refine agents in an existing config (auto-detects .looper/config.yaml)
+uv run looper refine
+
+# Refine a specific config
+uv run looper refine --config .looper/config.yaml
+```
+
+In config mode, you can browse agents, refine individual prompts, add new
+agents, or remove existing ones. Commands inside the session:
+`/done` (finalize), `/show` (show current draft), `/quit` (exit), `/back` (return to menu).
+
+## Commands
+
+### `looper run`
 
 | Flag | Short | Description |
 |------|-------|-------------|
 | `PROMPT` | | The task prompt (single-agent mode) |
-| `--model` | `-m` | Claude model to use (single-agent) |
+| `--model` | `-m` | Claude model to use; overrides all agents in multi-agent mode |
 | `--select-model` | | Interactively pick from available models |
-| `--max-iterations` | `-n` | Hard cap on iterations |
+| `--max-iterations` | `-n` | Hard cap on iterations (default safety cap: 50) |
 | `--success-condition` | `-s` | Shell command; stop when exit code 0 |
-| `--indefinite` | | Ignore agent done signal, run until max or Ctrl+C |
+| `--ignore-exit` | | Ignore agent exit signal, run until max iterations or Ctrl+C |
 | `--on-violation` | | `deny` (default) or `ask` when sandbox is violated |
 | `--config` | | YAML config file (enables multi-agent if it has `agents`) |
 | `--prompt-file` | `-f` | Read prompt from a file |
 | `--follow` | | Stream the agent's conversation live |
-| `--skip-analysis` | | Skip prompt analysis, use defaults or config |
-| `--cwd` | | Working directory (defaults to current directory) |
+| `--skip-analysis` | | Skip prompt analysis, use defaults or config sandbox |
+| `--cwd` | | Working directory (defaults to git root) |
 | `--dry-run` | | Show what would happen without executing |
+| `--verbose` | `-v` | Enable debug logging |
 
-## How It Works
+### `looper configure`
+
+Interactively build a `.looper/config.yaml`. Supports auto-splitting a single
+prompt into multiple sub-agents via Claude, or manual agent-by-agent setup.
+
+| Flag | Short | Description |
+|------|-------|-------------|
+| `--output` | `-o` | Output file path (default: `.looper/config.yaml`) |
+
+### `looper refine`
+
+| Flag | Short | Description |
+|------|-------|-------------|
+| `PROMPT` | | Initial prompt text to refine (standalone mode) |
+| `--prompt-file` | `-f` | Read the initial prompt from a file |
+| `--output` | `-o` | Write the refined prompt to a file |
+| `--config` | `-c` | Load a config and refine its agents in-place |
+| `--model` | `-m` | Model to use for the refinement conversation |
+
+## How it works
 
 1. **Analyze** -- each agent's prompt is sent to Claude (read-only) to suggest
    sandbox settings: allowed tools, file patterns, bash commands, network access.
 2. **Approve** -- settings are displayed for review. Approve, edit, or reject.
-3. **Loop** -- each iteration picks an agent (weighted random in multi-agent mode),
-   executes the task with the approved sandbox, and commits changes.
-4. **Summary** -- iteration count, termination reason, per-agent breakdown, and
+   Approved settings are persisted back to the config file.
+3. **Loop** -- each iteration runs: setup (optional) → main agent (weighted
+   random selection in multi-agent mode) → teardown (optional) → auto-commit.
+   Agents have no memory across iterations; all coordination happens via the
+   filesystem.
+4. **Terminate** -- the loop stops when the agent signals `[LOOPER:EXIT]`, the
+   success condition command exits 0, max iterations are reached, or Ctrl+C.
+5. **Summary** -- iteration count, termination reason, per-agent breakdown, and
    audit trail.
+
+## Sandbox
+
+Every agent runs inside a sandbox that controls:
+
+- **Tools** -- which SDK tools the agent may use (Read, Write, Edit, Bash, Glob, Grep, WebSearch, WebFetch).
+- **File patterns** -- glob patterns for read, write, and deny access.
+- **Bash allow list** -- prefix-matched shell commands the agent may run.
+- **Network** -- whether WebSearch/WebFetch are permitted.
+
+The `.looper/` directory is always denied from agent access to prevent agents
+from reading their own orchestration config.
+
+When `--on-violation ask` is set, sandbox violations prompt you to allow once,
+update the sandbox permanently, or deny.
