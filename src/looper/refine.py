@@ -13,6 +13,7 @@ from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.table import Table
 
+from looper import LOOPER_DIR, PROMPTS_DIR
 from looper.client import get_anthropic_client
 
 console = Console()
@@ -371,17 +372,26 @@ def _get_menu_entries(cfg_data: dict) -> list[tuple[str, str, dict | None]]:
     return entries
 
 
-def _write_prompt_back(agent_data: dict, refined: str) -> None:
-    """Write refined prompt back to its file or store inline."""
+def _ensure_prompt_file(agent_data: dict) -> Path:
+    """Ensure the agent has a prompt_file, creating one if it only has inline prompt."""
     pf = agent_data.get("prompt_file")
     if pf:
-        p = Path(pf)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(refined + "\n")
-        console.print(f"[green]Updated {p}[/]")
-    else:
-        agent_data["prompt"] = refined
-        console.print("[green]Updated inline prompt.[/]")
+        return Path(pf)
+
+    name = agent_data.get("name", "agent")
+    p = Path(LOOPER_DIR) / PROMPTS_DIR / f"{name}.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    agent_data["prompt_file"] = str(p)
+    agent_data.pop("prompt", None)
+    return p
+
+
+def _write_prompt_back(agent_data: dict, refined: str) -> None:
+    """Write refined prompt to file, converting inline prompts to files."""
+    p = _ensure_prompt_file(agent_data)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(refined + "\n")
+    console.print(f"[green]Updated {p}[/]")
 
 
 def _refine_entry(
@@ -438,7 +448,8 @@ def _add_entry(
         return None
 
     name = Prompt.ask("Name", default=role)
-    prompt_file = Prompt.ask("Prompt file path (blank for inline)", default="")
+    default_file = str(Path(LOOPER_DIR) / PROMPTS_DIR / f"{name}.md")
+    prompt_file = Prompt.ask("Prompt file path", default=default_file)
 
     console.print(f"\n[bold]Creating {role}: {name}[/]")
     _print_help_banner(model, extra_cmd="  [cyan]/back[/] -- cancel")
@@ -465,15 +476,11 @@ def _add_entry(
     if refined is None:
         return None
 
-    entry: dict = {"name": name}
-    if prompt_file.strip():
-        entry["prompt_file"] = prompt_file.strip()
-        p = Path(prompt_file.strip())
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(refined + "\n")
-        console.print(f"[green]Wrote {p}[/]")
-    else:
-        entry["prompt"] = refined
+    entry: dict = {"name": name, "prompt_file": prompt_file.strip()}
+    p = Path(prompt_file.strip())
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(refined + "\n")
+    console.print(f"[green]Wrote {p}[/]")
 
     if role == "agent":
         weight = Prompt.ask("Weight", default="1")
