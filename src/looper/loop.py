@@ -73,7 +73,7 @@ async def run_loop(
 
             display.show_iteration_start(i, effective_max, agent_name=agent_name)
 
-            enforcer = SandboxEnforcer(iter_sandbox, config.on_violation)
+            enforcer = SandboxEnforcer(iter_sandbox, config.on_violation, cwd=cwd)
 
             result = await run_iteration(
                 prompt=iter_prompt,

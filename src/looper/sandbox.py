@@ -26,13 +26,46 @@ class SandboxEnforcer:
     when on_violation is 'ask'.
     """
 
-    def __init__(self, settings: SandboxSettings, on_violation: ViolationMode):
+    def __init__(
+        self,
+        settings: SandboxSettings,
+        on_violation: ViolationMode,
+        cwd: str | None = None,
+    ):
         self.settings = settings
         self.on_violation = on_violation
         self.audit_log: list[ToolUseRecord] = []
+        self.cwd = cwd.rstrip("/") + "/" if cwd else None
+
+    def _relativize(self, path: str) -> str:
+        """Strip the working directory prefix to get a relative path."""
+        if self.cwd and path.startswith(self.cwd):
+            return path[len(self.cwd):]
+        return path
+
+    @staticmethod
+    def _glob_match(path: str, pattern: str) -> bool:
+        """Match a path against a pattern with proper ** support.
+
+        fnmatch's ** doesn't match zero directory levels, so we expand
+        patterns like 'docs/**/*' into multiple checks:
+        'docs/*', 'docs/**/*' (the original).
+        """
+        if fnmatch.fnmatch(path, pattern):
+            return True
+        # expand **/ to also match zero levels
+        if "**" in pattern:
+            collapsed = pattern.replace("**/", "")
+            if fnmatch.fnmatch(path, collapsed):
+                return True
+        return False
 
     def _matches_file_patterns(self, path: str, patterns: list[str]) -> bool:
-        return any(fnmatch.fnmatch(path, pat) for pat in patterns)
+        rel = self._relativize(path)
+        for pat in patterns:
+            if self._glob_match(path, pat) or self._glob_match(rel, pat):
+                return True
+        return False
 
     def _command_allowed(self, command: str) -> bool:
         if not self.settings.bash_allow_list:
@@ -98,15 +131,20 @@ class SandboxEnforcer:
         """Check if a path matches any deny pattern (exact match or glob)."""
         from looper import LOOPER_DIR
 
+        rel = self._relativize(path)
+
         # always block access to the .looper directory
-        if f"/{LOOPER_DIR}/" in path or path.endswith(f"/{LOOPER_DIR}"):
-            return True
-        normalized = path.lstrip("/")
-        if normalized.startswith(f"{LOOPER_DIR}/") or normalized == LOOPER_DIR:
-            return True
+        for p in (path, rel):
+            if f"/{LOOPER_DIR}/" in p or p.endswith(f"/{LOOPER_DIR}"):
+                return True
+            normalized = p.lstrip("/")
+            if normalized.startswith(f"{LOOPER_DIR}/") or normalized == LOOPER_DIR:
+                return True
 
         for pat in self.settings.file_patterns_deny:
-            if path == pat or fnmatch.fnmatch(path, pat):
+            if path == pat or rel == pat:
+                return True
+            if fnmatch.fnmatch(path, pat) or fnmatch.fnmatch(rel, pat):
                 return True
         return False
 
