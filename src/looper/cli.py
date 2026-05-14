@@ -180,13 +180,14 @@ def run(
     if not is_git_repo(work_dir):
         console.print(
             f"[red]Working directory is not a git repository: {work_dir}[/]\n"
-            "  Use --cwd to point at the target repo."
+            "  Run looper from inside a git repo, or use --cwd."
         )
         raise typer.Exit(1)
 
     git_root = get_git_root(work_dir)
     if git_root:
-        console.print(f"[dim]Git root: {git_root}[/]")
+        work_dir = git_root
+    console.print(f"[dim]Working directory: {work_dir}[/]")
 
     resolved_model = _resolve_model(
         model or cfg_data.get("model"),
