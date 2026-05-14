@@ -9,11 +9,11 @@ from pathlib import Path
 from typing import Optional
 
 import typer
-import yaml
 from rich.console import Console
 
 from looper import LOOPER_DIR, CONFIG_FILE, display
 from looper.analyzer import analyze_prompt
+from looper.configure import load_config, save_config, DEFAULT_OUTPUT
 from looper.loop import run_loop
 from looper.models import AgentConfig, LoopConfig, SandboxSettings, ViolationMode
 
@@ -63,10 +63,9 @@ def _interactive_model_selection() -> str | None:
 
 def _load_config(config_path: Path) -> dict:
     """Load a YAML config file and return its contents as a dict."""
-    with open(config_path) as f:
-        data = yaml.safe_load(f.read())
-    if not isinstance(data, dict):
-        console.print("[red]Config file must contain a YAML mapping.[/]")
+    data = load_config(str(config_path))
+    if not data:
+        console.print(f"[red]Config file is empty or invalid: {config_path}[/]")
         raise typer.Exit(1)
     return data
 
@@ -304,6 +303,7 @@ def run_cmd(
             pct = a.weight / sum(ag.weight for ag in agents) * 100
             console.print(f"  [cyan]{a.name}[/] -- weight {a.weight} ({pct:.0f}%), model: {a.model or '(default)'}")
 
+    config_path = str(config) if config else DEFAULT_CONFIG
     asyncio.run(
         _run_async(
             prompt=effective_prompt,
@@ -315,8 +315,32 @@ def run_cmd(
             dry_run=dry_run,
             follow=effective_follow,
             agents=agents if multi_agent else None,
+            config_path=config_path,
+            cfg_data=cfg_data,
         )
     )
+
+
+def _persist_sandbox(
+    config_path: str,
+    cfg_data: dict,
+    *,
+    agents: list[AgentConfig] | None = None,
+    sandbox: SandboxSettings | None = None,
+) -> None:
+    """Write approved sandbox settings back into the config file."""
+    if agents:
+        raw_agents = cfg_data.get("agents", [])
+        agent_map = {a["name"]: a for a in raw_agents}
+        for a in agents:
+            if a.sandbox and a.name in agent_map:
+                agent_map[a.name]["sandbox"] = a.sandbox.model_dump(exclude_defaults=False)
+        cfg_data["agents"] = list(agent_map.values())
+    elif sandbox:
+        cfg_data["sandbox"] = sandbox.model_dump(exclude_defaults=False)
+
+    save_config(cfg_data, config_path)
+    console.print("[dim]Sandbox settings persisted to config.[/]")
 
 
 async def _run_async(
@@ -329,14 +353,16 @@ async def _run_async(
     dry_run: bool,
     follow: bool = False,
     agents: list[AgentConfig] | None = None,
+    config_path: str = DEFAULT_OUTPUT,
+    cfg_data: dict | None = None,
 ) -> None:
     multi_agent = agents is not None and len(agents) > 0
+    cfg_data = cfg_data or {}
+    sandbox_changed = False
 
     # --- Phase 1: Determine sandbox settings ---
     if multi_agent:
-        # Each agent has its own sandbox; use a permissive default for shared fallback
         sandbox = SandboxSettings()
-        # Approve per-agent sandboxes that are explicitly set
         for a in agents:
             if a.sandbox:
                 console.print(f"\n[bold]Sandbox for agent '{a.name}':[/]")
@@ -345,6 +371,7 @@ async def _run_async(
                     console.print(f"[yellow]Sandbox for '{a.name}' rejected. Aborting.[/]")
                     raise typer.Exit(0)
                 a.sandbox = approved
+                sandbox_changed = True
             elif not skip_analysis:
                 console.print(f"\n[bold]Analyzing prompt for agent '{a.name}'...[/]")
                 suggested = await analyze_prompt(a.resolved_prompt(), model=a.model or model)
@@ -353,6 +380,7 @@ async def _run_async(
                     console.print(f"[yellow]Sandbox for '{a.name}' rejected. Aborting.[/]")
                     raise typer.Exit(0)
                 a.sandbox = approved
+                sandbox_changed = True
             else:
                 a.sandbox = SandboxSettings()
     else:
@@ -365,13 +393,23 @@ async def _run_async(
         else:
             console.print("[bold]Analyzing prompt...[/]")
             sandbox = await analyze_prompt(prompt, model=model)
+            sandbox_changed = True
 
-        # --- Phase 2: User approval ---
         approved = display.show_sandbox_for_approval(sandbox)
         if approved is None:
             console.print("[yellow]Rejected. Aborting.[/]")
             raise typer.Exit(0)
+        if approved != sandbox:
+            sandbox_changed = True
         sandbox = approved
+
+    # --- Phase 1b: Persist approved sandbox settings ---
+    if sandbox_changed:
+        _persist_sandbox(
+            config_path, cfg_data,
+            agents=agents if multi_agent else None,
+            sandbox=sandbox if not multi_agent else None,
+        )
 
     if dry_run:
         console.print("[yellow]Dry run -- would start loop with the above settings.[/]")

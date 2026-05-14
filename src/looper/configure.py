@@ -25,62 +25,109 @@ def _ask_file_path(label: str, default: str = "") -> str:
     return pt_prompt(f"{label}: ", completer=_path_completer, default=default).strip()
 
 
+def load_config(config_path: str = DEFAULT_OUTPUT) -> dict:
+    """Load an existing config, returning {} if the file doesn't exist."""
+    p = Path(config_path)
+    if not p.is_file():
+        return {}
+    try:
+        data = yaml.safe_load(p.read_text())
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_config(config: dict, config_path: str = DEFAULT_OUTPUT) -> None:
+    """Write config dict to YAML, creating parent directories as needed."""
+    out = Path(config_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(yaml.dump(config, default_flow_style=False, sort_keys=False))
+    console.print(f"[green]Config written to {out.resolve()}[/]")
+
+
 def run_configure(output_path: str = DEFAULT_OUTPUT) -> None:
     """Walk the user through building a looper config and write it to YAML."""
     console.rule("[bold]Looper Configuration Builder")
     console.print()
 
-    # ensure the .looper directory exists
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    existing = load_config(output_path)
+    if existing:
+        console.print(f"[dim]Loaded existing config from {output_path}[/]")
+
+    existing_loop = existing.get("loop", {})
+    existing_agents = existing.get("agents", [])
 
     config: dict = {}
 
     # --- loop settings ---
-    config["loop"] = _configure_loop()
+    config["loop"] = _configure_loop(existing_loop)
 
-    # --- agents: auto-split or manual ---
+    # --- agents: reconfigure existing or build new ---
     console.print()
+    if existing_agents:
+        reuse = Confirm.ask(
+            f"Existing config has {len(existing_agents)} agent(s). Reconfigure them?",
+            default=True,
+        )
+        if reuse:
+            config["agents"], deny_paths = _reconfigure_agents(existing_agents, output_path)
+        else:
+            config["agents"], deny_paths = _new_agents(output_path)
+    else:
+        config["agents"], deny_paths = _new_agents(output_path)
+
+    # preserve deny_prompt_files from existing + new
+    all_deny = list(set(existing.get("deny_prompt_files", []) + deny_paths))
+    if all_deny:
+        config["deny_prompt_files"] = all_deny
+
+    # --- write ---
+    console.print()
+    save_config(config, output_path)
+
+
+def _new_agents(output_path: str) -> tuple[list[dict], list[str]]:
+    """Ask whether to auto-split or manually add agents."""
     mode = Prompt.ask(
         r"Agent setup: \[s]plit a prompt automatically or \[m]anual",
         choices=["s", "m"],
         default="s",
     )
-
-    deny_paths: list[str] = []
     if mode == "s":
-        config["agents"], deny_paths = _configure_agents_from_split(output_path)
-    else:
-        config["agents"] = _configure_agents_manual()
-
-    if deny_paths:
-        config["deny_prompt_files"] = deny_paths
-
-    # --- write ---
-    console.print()
-    out.write_text(yaml.dump(config, default_flow_style=False, sort_keys=False))
-    console.print(f"[green]Config written to {out.resolve()}[/]")
+        return _configure_agents_from_split(output_path)
+    return _configure_agents_manual(), []
 
 
-def _configure_loop() -> dict:
+def _configure_loop(existing: dict | None = None) -> dict:
+    ex = existing or {}
     console.print("[bold]Loop settings[/]")
 
-    max_iter_str = Prompt.ask("Max iterations (leave blank for agent-controlled)", default="")
+    prev_max = str(ex.get("max_iterations", ""))
+    max_iter_str = Prompt.ask(
+        "Max iterations (leave blank for agent-controlled)", default=prev_max,
+    )
     max_iterations = int(max_iter_str) if max_iter_str else None
 
     success_condition = Prompt.ask(
-        "Success condition command (leave blank for none)", default=""
+        "Success condition command (leave blank for none)",
+        default=ex.get("success_condition", "") or "",
     ) or None
 
-    indefinite = Confirm.ask("Run indefinitely (ignore agent done signal)?", default=False)
+    indefinite = Confirm.ask(
+        "Run indefinitely (ignore agent done signal)?",
+        default=ex.get("indefinite", False),
+    )
 
     on_violation = Prompt.ask(
         "On sandbox violation: deny or ask",
         choices=["deny", "ask"],
-        default="deny",
+        default=ex.get("on_violation", "deny"),
     )
 
-    follow = Confirm.ask("Follow agent output live?", default=True)
+    follow = Confirm.ask(
+        "Follow agent output live?",
+        default=ex.get("follow", True),
+    )
 
     loop: dict = {"on_violation": on_violation, "follow": follow}
     if max_iterations is not None:
@@ -91,6 +138,81 @@ def _configure_loop() -> dict:
         loop["indefinite"] = True
 
     return loop
+
+
+# ---------------------------------------------------------------------------
+# Reconfigure existing agents
+# ---------------------------------------------------------------------------
+
+
+def _reconfigure_agents(
+    existing_agents: list[dict], output_path: str,
+) -> tuple[list[dict], list[str]]:
+    """Walk through existing agents, letting the user tweak each one."""
+    agents: list[dict] = []
+    deny_paths: list[str] = []
+    prompts_dir = Path(output_path).parent / PROMPTS_DIR
+
+    for raw in existing_agents:
+        name = raw.get("name", f"agent-{len(agents) + 1}")
+        console.print(f"\n[bold cyan]--- {name} ---[/]")
+
+        name = Prompt.ask("Agent name", default=name)
+
+        prev_pf = raw.get("prompt_file", "")
+        prev_prompt = raw.get("prompt", "")
+        if prev_pf:
+            console.print(f"  [dim]Prompt file:[/] {prev_pf}")
+        elif prev_prompt:
+            console.print(f"  [dim]Prompt:[/] {prev_prompt[:120]}...")
+
+        if Confirm.ask("  Edit prompt?", default=False):
+            pf = _ask_file_path("  Prompt file path (leave blank for inline)", default=prev_pf)
+            if pf:
+                agent: dict = {"name": name, "prompt_file": pf}
+            else:
+                agent = {"name": name, "prompt": Prompt.ask("  Prompt", default=prev_prompt)}
+        else:
+            agent = {"name": name}
+            if prev_pf:
+                agent["prompt_file"] = prev_pf
+            elif prev_prompt:
+                agent["prompt"] = prev_prompt
+
+        prev_model = raw.get("model", "")
+        if prev_model:
+            console.print(f"  [dim]Model:[/] {prev_model}")
+        if Confirm.ask("  Change model?", default=False):
+            m = _pick_model()
+            if m:
+                agent["model"] = m
+        elif prev_model:
+            agent["model"] = prev_model
+
+        weight = float(Prompt.ask("  Weight", default=str(raw.get("weight", 1))))
+        agent["weight"] = weight
+
+        prev_sandbox = raw.get("sandbox")
+        if prev_sandbox:
+            console.print("  [dim]Has existing sandbox settings[/]")
+            if Confirm.ask("  Edit sandbox?", default=False):
+                agent["sandbox"] = _configure_sandbox(prev_sandbox)
+            else:
+                agent["sandbox"] = prev_sandbox
+        elif Confirm.ask("  Configure sandbox?", default=False):
+            agent["sandbox"] = _configure_sandbox()
+
+        agents.append(agent)
+
+        pf = agent.get("prompt_file")
+        if pf:
+            deny_paths.append(str(Path(pf).resolve()))
+
+    if Confirm.ask("\nAdd another agent?", default=False):
+        more = _configure_agents_manual(start_index=len(agents) + 1)
+        agents.extend(more)
+
+    return agents, deny_paths
 
 
 # ---------------------------------------------------------------------------
@@ -230,12 +352,12 @@ def _show_split_suggestions(suggestions: list[dict]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _configure_agents_manual() -> list[dict]:
+def _configure_agents_manual(start_index: int = 1) -> list[dict]:
     console.print()
     console.print("[bold]Manual agent configuration[/]")
 
     agents: list[dict] = []
-    index = 1
+    index = start_index
     while True:
         console.print()
         console.print(f"[bold cyan]--- Agent {index} ---[/]")
@@ -291,33 +413,51 @@ def _pick_model() -> str | None:
         return model_str or None
 
 
-def _configure_sandbox() -> dict:
+def _configure_sandbox(existing: dict | None = None) -> dict:
+    ex = existing or {}
     all_tools = ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "WebSearch", "WebFetch"]
 
     console.print(f"  Available tools: {', '.join(all_tools)}")
-    tools_str = Prompt.ask(
-        "  Tools (comma-separated)", default="Read, Glob, Grep"
-    )
+    prev_tools = ", ".join(ex.get("tools", ["Read", "Glob", "Grep"]))
+    tools_str = Prompt.ask("  Tools (comma-separated)", default=prev_tools)
     tools = [t.strip() for t in tools_str.split(",") if t.strip()]
 
     sandbox: dict = {"tools": tools}
 
+    prev_read = ", ".join(ex.get("file_patterns_read", []))
+    read_patterns = Prompt.ask(
+        "  Read file patterns (comma-separated)", default=prev_read or "**/*",
+    )
+    sandbox["file_patterns_read"] = [p.strip() for p in read_patterns.split(",") if p.strip()]
+
+    prev_write = ", ".join(ex.get("file_patterns_write", []))
     write_patterns = Prompt.ask(
         "  Write file patterns (comma-separated, e.g. 'src/**/*.py, docs/**')",
-        default="",
+        default=prev_write,
     )
     if write_patterns:
         sandbox["file_patterns_write"] = [p.strip() for p in write_patterns.split(",")]
 
+    prev_deny = ", ".join(ex.get("file_patterns_deny", []))
+    deny_patterns = Prompt.ask(
+        "  Deny file patterns (comma-separated, never readable)",
+        default=prev_deny,
+    )
+    if deny_patterns:
+        sandbox["file_patterns_deny"] = [p.strip() for p in deny_patterns.split(",")]
+
     if "Bash" in tools:
+        prev_bash = ", ".join(ex.get("bash_allow_list", []))
         bash_cmds = Prompt.ask(
             "  Allowed bash commands (comma-separated, e.g. 'pytest, ruff')",
-            default="",
+            default=prev_bash,
         )
         if bash_cmds:
             sandbox["bash_allow_list"] = [c.strip() for c in bash_cmds.split(",")]
 
     if "WebSearch" in tools or "WebFetch" in tools:
         sandbox["network"] = True
+    else:
+        sandbox["network"] = ex.get("network", False)
 
     return sandbox
