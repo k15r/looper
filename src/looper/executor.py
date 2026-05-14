@@ -68,10 +68,12 @@ def _hide_looper_dir(cwd: str):
 
 
 AGENT_DONE_INSTRUCTION = (
-    f"\n\nWhen you have completed your work for this iteration, include the "
-    f"marker {AGENT_DONE_MARKER} at the end of your response. "
+    f"\n\nWhen you have completed your work for this iteration, output the "
+    f"marker {AGENT_DONE_MARKER} and stop. Do not output anything after the marker. "
     f"If there is truly nothing left to do and no future iteration could make "
-    f"further progress, use {AGENT_EXIT_MARKER} instead to stop the loop entirely."
+    f"further progress, output {AGENT_EXIT_MARKER} instead and stop. "
+    f"These markers MUST be the very last thing you output -- no text, no "
+    f"explanation, no whitespace after them."
 )
 
 
@@ -82,8 +84,6 @@ class _StreamState:
         self.follow = follow
         self.in_tool = False
         self.in_thinking = False
-        self.text_so_far = ""
-        self.stop = False
 
     def handle(self, message: StreamEvent) -> None:
         event = message.event
@@ -117,12 +117,8 @@ class _StreamState:
             if self.follow:
                 console.print(delta.get("thinking", ""), end="", style="dim")
         elif delta_type == "text_delta" and not self.in_tool:
-            text = delta.get("text", "")
-            sys.stdout.write(text)
+            sys.stdout.write(delta.get("text", ""))
             sys.stdout.flush()
-            self.text_so_far += text
-            if AGENT_DONE_MARKER in self.text_so_far or AGENT_EXIT_MARKER in self.text_so_far:
-                self.stop = True
         elif delta_type == "input_json_delta" and self.in_tool:
             if self.follow:
                 console.print(delta.get("partial_json", ""), end="", style="dim")
@@ -186,18 +182,12 @@ async def run_iteration(
             sys.stdout.flush()
         elif hasattr(message, "result"):
             result_text = message.result or ""
-        return state.stop
 
     with _hide_looper_dir(cwd):
         await retry_async_generator(
             lambda: query(prompt=_prompt_iter(), options=options),
             _handle,
         )
-
-    if state.stop:
-        result_text = state.text_so_far
-        sys.stdout.write("\n")
-        sys.stdout.flush()
 
     return IterationResult(
         iteration=iteration,

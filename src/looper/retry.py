@@ -62,14 +62,12 @@ async def retry_async_generator(create_gen, handler):
     """Run an async generator with retries on rate limit errors.
 
     create_gen: callable that returns the async generator (so we can recreate on retry)
-    handler: async callable(message) -- return True to stop consuming the generator.
+    handler: async callable(message) that processes each message
     """
     for attempt in range(MAX_RETRIES + 1):
         try:
             async for message in create_gen():
-                stop = await handler(message)
-                if stop:
-                    return
+                await handler(message)
             return
         except Exception as exc:
             if not _is_retryable(exc) or attempt == MAX_RETRIES:
