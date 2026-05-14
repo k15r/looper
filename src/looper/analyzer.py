@@ -84,6 +84,10 @@ rephrased at the top of the sub-prompt
    - Then append the task-specific instructions for that agent
    - The result must be a complete, self-contained prompt that makes sense on \
 its own without any other context
+   - You MAY improve, clarify, or restructure the prompt language to make each \
+sub-prompt clearer, more precise, and more effective for an autonomous agent. \
+Fix ambiguities, add missing details you can infer, tighten instructions, and \
+remove unnecessary filler -- but preserve the original intent and requirements
 
 4. SUGGEST A MODEL for each sub-agent based on task complexity:
    - Use a smaller/faster model for simple, repetitive, or mechanical tasks \
