@@ -39,10 +39,14 @@ def run_configure(output_path: str = "looper.yaml") -> None:
         default="s",
     )
 
+    deny_paths: list[str] = []
     if mode == "s":
-        config["agents"] = _configure_agents_from_split(output_path)
+        config["agents"], deny_paths = _configure_agents_from_split(output_path)
     else:
         config["agents"] = _configure_agents_manual()
+
+    if deny_paths:
+        config["deny_prompt_files"] = deny_paths
 
     # --- write ---
     console.print()
@@ -87,13 +91,15 @@ def _configure_loop() -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _configure_agents_from_split(output_path: str) -> list[dict]:
+def _configure_agents_from_split(output_path: str) -> tuple[list[dict], list[str]]:
     console.print()
     console.print("[bold]Auto-split: provide one prompt and the LLM will decompose it[/]")
 
     prompt_file = _ask_file_path("Prompt file path (leave blank for inline)")
+    source_path: Path | None = None
     if prompt_file:
-        prompt_text = Path(prompt_file).read_text().strip()
+        source_path = Path(prompt_file).resolve()
+        prompt_text = source_path.read_text().strip()
     else:
         prompt_text = Prompt.ask("Prompt")
 
@@ -103,7 +109,7 @@ def _configure_agents_from_split(output_path: str) -> list[dict]:
     suggestions = split_prompt(prompt_text)
     if not suggestions:
         console.print("[red]Failed to split prompt. Falling back to manual setup.[/]")
-        return _configure_agents_manual()
+        return _configure_agents_manual(), []
 
     # show the suggestions
     _show_split_suggestions(suggestions)
@@ -165,7 +171,29 @@ def _configure_agents_from_split(output_path: str) -> list[dict]:
 
         agents.append(agent)
 
-    return agents
+    # move the source prompt file into prompts/ to keep it out of the working tree
+    deny_paths: list[str] = []
+    if source_path and source_path.exists():
+        dest = prompts_dir / f"_source_{source_path.name}"
+        import shutil
+
+        shutil.move(str(source_path), str(dest))
+        console.print(f"  [yellow]Moved source prompt to {dest}[/]")
+        deny_paths.append(str(dest))
+
+    # deny all prompt files (source + sub-agent prompts) from agent reads
+    for a in agents:
+        pf = a.get("prompt_file")
+        if pf:
+            deny_paths.append(str(Path(pf).resolve()))
+
+    if deny_paths:
+        console.print(
+            f"  [dim]Deny list: agents will be blocked from reading "
+            f"{len(deny_paths)} prompt file(s)[/]"
+        )
+
+    return agents, deny_paths
 
 
 def _show_split_suggestions(suggestions: list[dict]) -> None:

@@ -28,6 +28,10 @@ class SandboxSettings(BaseModel):
         default_factory=list,
         description="Glob patterns for files the agent may write/edit",
     )
+    file_patterns_deny: list[str] = Field(
+        default_factory=list,
+        description="Glob patterns or exact paths the agent must NEVER read (overrides allow)",
+    )
     bash_allow_list: list[str] = Field(
         default_factory=list,
         description="Shell commands the agent may run (prefix match)",

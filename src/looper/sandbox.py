@@ -94,12 +94,27 @@ class SandboxEnforcer:
                 self.settings.tools.append(tool)
             console.print(f"  [green]Enabled network access ({tool})[/]")
 
+    def _is_denied(self, path: str) -> bool:
+        """Check if a path matches any deny pattern (exact match or glob)."""
+        for pat in self.settings.file_patterns_deny:
+            if path == pat or fnmatch.fnmatch(path, pat):
+                return True
+        return False
+
     async def enforce_file_access(
         self, input_data: dict[str, Any], tool_use_id: str, context: Any
     ) -> dict[str, Any]:
         tool_input = input_data.get("tool_input", {})
         file_path = tool_input.get("file_path", "") or tool_input.get("path", "")
         tool_name = input_data.get("tool_name", "")
+
+        if self._is_denied(file_path):
+            record = ToolUseRecord(
+                tool=tool_name, input_summary=file_path,
+                blocked=True, block_reason="file is on deny list",
+            )
+            self.audit_log.append(record)
+            return {"decision": "block", "reason": record.block_reason}
 
         if tool_name in ("Write", "Edit"):
             if not self._matches_file_patterns(file_path, self.settings.file_patterns_write):

@@ -282,6 +282,15 @@ def run_cmd(
 
     sandbox_override = cfg_data.get("sandbox")
 
+    # --- inject deny list into all agent sandboxes ---
+    deny_files = cfg_data.get("deny_prompt_files", [])
+    if multi_agent and deny_files:
+        for a in agents:
+            if a.sandbox is None:
+                a.sandbox = SandboxSettings()
+            a.sandbox.file_patterns_deny.extend(deny_files)
+        console.print(f"[dim]Deny list: {len(deny_files)} prompt file(s) blocked from agent reads[/]")
+
     if multi_agent:
         console.print(f"[bold]Multi-agent mode: {len(agents)} agents configured[/]")
         for a in agents:
