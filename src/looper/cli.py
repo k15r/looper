@@ -113,6 +113,12 @@ def run(
         "--config",
         help="YAML config file.",
     ),
+    prompt_file: Optional[Path] = typer.Option(  # noqa: UP007
+        None,
+        "--prompt-file",
+        "-f",
+        help="Read the prompt from a file instead of the command line.",
+    ),
     skip_analysis: bool = typer.Option(
         False,
         "--skip-analysis",
@@ -145,9 +151,21 @@ def run(
     if config:
         cfg_data = _load_config(config)
 
-    effective_prompt = prompt or cfg_data.get("prompt")
+    if prompt and prompt_file:
+        console.print("[red]Cannot use both PROMPT argument and --prompt-file.[/]")
+        raise typer.Exit(1)
+
+    if prompt_file:
+        try:
+            effective_prompt = prompt_file.read_text().strip()
+        except OSError as exc:
+            console.print(f"[red]Failed to read prompt file: {exc}[/]")
+            raise typer.Exit(1)
+    else:
+        effective_prompt = prompt or cfg_data.get("prompt")
+
     if not effective_prompt:
-        console.print("[red]No prompt provided. Pass as argument or in --config file.[/]")
+        console.print("[red]No prompt provided. Pass as argument, --prompt-file, or --config.[/]")
         raise typer.Exit(1)
 
     work_dir = os.path.abspath(cwd or cfg_data.get("cwd", "."))
