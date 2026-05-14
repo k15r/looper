@@ -63,22 +63,41 @@ Given a user's task prompt, split it into independent sub-tasks that can be \
 performed by separate agents in a loop. Each agent will be activated randomly \
 based on a probability weight.
 
+IMPORTANT -- analyze the prompt structure carefully before splitting:
+
+1. IDENTIFY SHARED CONTEXT: Look for general sections, preambles, style guides, \
+constraints, repository descriptions, file conventions, or any instructions that \
+apply across ALL tasks. These are typically marked with headings like "# General", \
+"# Context", "# Rules", "# Style Guide", etc., or appear at the top of the prompt \
+before task-specific sections.
+
+2. IDENTIFY TASK-SPECIFIC SECTIONS: Find the distinct tasks, goals, or concerns \
+that can be split into separate agents.
+
+3. COMPOSE SUB-PROMPTS: For EVERY sub-agent prompt, you MUST:
+   - Include the FULL shared context / general section verbatim or faithfully \
+rephrased at the top of the sub-prompt
+   - Then append the task-specific instructions for that agent
+   - The result must be a complete, self-contained prompt that makes sense on \
+its own without any other context
+
 Respond with ONLY a JSON array (no markdown fences) where each element is:
 
 {
   "name": "short-kebab-case-name",
-  "prompt": "A complete, self-contained prompt for this sub-agent. Rephrase \
-the relevant portion of the original prompt so the agent can work independently \
-without seeing the other agents' prompts.",
+  "prompt": "The complete sub-agent prompt including all shared context + \
+the specific task for this agent.",
   "suggested_weight": 1
 }
 
 Rules:
+- NEVER drop shared/general sections -- they MUST appear in every sub-prompt.
 - Each sub-agent prompt must be fully self-contained and actionable on its own.
+- A reader of any single sub-prompt must understand all constraints, conventions, \
+and context without seeing the original combined prompt.
 - Split by logical concern (e.g. documentation vs testing vs refactoring).
 - Use suggested_weight to indicate relative importance (higher = more likely).
 - Aim for 2-5 agents. Don't over-split simple tasks.
-- Preserve all relevant context from the original prompt in each sub-prompt.
 """
 
 
