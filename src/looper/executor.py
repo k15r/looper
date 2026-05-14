@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
-import os
 import sys
 
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
@@ -38,33 +36,6 @@ immediately without preamble.
 ---
 
 """
-
-@contextlib.contextmanager
-def _hide_looper_dir(cwd: str):
-    """Temporarily rename .looper/ so the agent cannot discover it via Glob/Grep.
-
-    By the time the agent runs, all prompts have been read into memory, so the
-    directory is not needed on disk.  Renaming it makes it invisible to every
-    tool -- Glob, Grep, Read, Bash -- without relying on hook-based filtering
-    which cannot redact tool *results*.
-    """
-    from looper import LOOPER_DIR
-
-    looper_path = os.path.join(cwd, LOOPER_DIR)
-    hidden_path = looper_path + f".hidden_.{os.getpid()}"
-
-    if os.path.isdir(looper_path):
-        os.rename(looper_path, hidden_path)
-        logger.debug("Hid %s -> %s", looper_path, hidden_path)
-    else:
-        hidden_path = None
-
-    try:
-        yield
-    finally:
-        if hidden_path and os.path.isdir(hidden_path):
-            os.rename(hidden_path, looper_path)
-            logger.debug("Restored %s", looper_path)
 
 
 AGENT_DONE_INSTRUCTION = f"""
@@ -188,11 +159,10 @@ async def run_iteration(
         elif hasattr(message, "result"):
             result_text = message.result or ""
 
-    with _hide_looper_dir(cwd):
-        await retry_async_generator(
-            lambda: query(prompt=_prompt_iter(), options=options),
-            _handle,
-        )
+    await retry_async_generator(
+        lambda: query(prompt=_prompt_iter(), options=options),
+        _handle,
+    )
 
     return IterationResult(
         iteration=iteration,
