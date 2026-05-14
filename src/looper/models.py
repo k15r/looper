@@ -72,6 +72,42 @@ class LoopConfig(BaseModel):
         return 50
 
 
+class AgentConfig(BaseModel):
+    """Configuration for a single agent in multi-agent mode."""
+
+    name: str
+    prompt: Optional[str] = Field(
+        default=None,
+        description="Inline prompt text.",
+    )
+    prompt_file: Optional[str] = Field(
+        default=None,
+        description="Path to a file containing the prompt.",
+    )
+    model: Optional[str] = Field(
+        default=None,
+        description="Claude model to use for this agent.",
+    )
+    weight: float = Field(
+        default=1.0,
+        description="Relative probability weight for agent selection.",
+    )
+    sandbox: Optional[SandboxSettings] = Field(
+        default=None,
+        description="Per-agent sandbox settings. Falls back to analysis or defaults.",
+    )
+
+    def resolved_prompt(self) -> str:
+        """Return the prompt text, reading from file if needed."""
+        if self.prompt:
+            return self.prompt
+        if self.prompt_file:
+            from pathlib import Path
+
+            return Path(self.prompt_file).read_text().strip()
+        raise ValueError(f"Agent '{self.name}' has neither prompt nor prompt_file")
+
+
 AGENT_DONE_MARKER = "[LOOPER:DONE]"
 
 
@@ -88,6 +124,7 @@ class IterationResult(BaseModel):
     """Outcome of a single loop iteration."""
 
     iteration: int
+    agent_name: str = ""
     result_text: str = ""
     agent_signaled_done: bool = False
     tool_uses: list[ToolUseRecord] = Field(default_factory=list)

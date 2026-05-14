@@ -75,9 +75,12 @@ def _edit_settings(settings: SandboxSettings) -> SandboxSettings | None:
         os.unlink(tmp_path)
 
 
-def show_iteration_start(iteration: int, max_iter: int) -> None:
+def show_iteration_start(iteration: int, max_iter: int, agent_name: str = "") -> None:
     console.print()
-    console.rule(f"[bold blue]Iteration {iteration}/{max_iter}")
+    label = f"[bold blue]Iteration {iteration}/{max_iter}"
+    if agent_name:
+        label += f" [bold cyan]({agent_name})"
+    console.rule(label)
 
 
 def show_iteration_result(result: IterationResult) -> None:
@@ -100,11 +103,24 @@ def show_summary(results: list[IterationResult], reason: str) -> None:
     total_blocked = sum(1 for r in results for t in r.tool_uses if t.blocked)
     console.print(f"  Tool uses: {total_tools} ({total_blocked} blocked)")
 
-    commits = [r.commit_sha for r in results if r.commit_sha]
+    # per-agent breakdown if multi-agent
+    agent_names = {r.agent_name for r in results if r.agent_name}
+    if agent_names:
+        console.print()
+        console.print("  [bold]Per-agent breakdown:[/]")
+        for name in sorted(agent_names):
+            agent_results = [r for r in results if r.agent_name == name]
+            agent_commits = sum(1 for r in agent_results if r.commit_sha)
+            console.print(
+                f"    {name}: {len(agent_results)} iterations, {agent_commits} commits"
+            )
+
+    commits = [r for r in results if r.commit_sha]
     if commits:
         console.print(f"  Commits: {len(commits)}")
-        for sha in commits:
-            console.print(f"    [dim]{sha}[/]")
+        for r in commits:
+            tag = f" ({r.agent_name})" if r.agent_name else ""
+            console.print(f"    [dim]{r.commit_sha}{tag}[/]")
 
 
 def show_model_selection(models: list[dict]) -> str | None:

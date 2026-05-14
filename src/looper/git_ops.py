@@ -45,7 +45,9 @@ def has_changes(cwd: str) -> bool:
     return bool(result.stdout.strip())
 
 
-def commit_iteration(iteration: int, summary: str, cwd: str) -> str | None:
+def commit_iteration(
+    iteration: int, summary: str, cwd: str, agent_name: str = ""
+) -> str | None:
     """Stage all changes and commit. Returns the short SHA, or None if nothing to commit."""
     if not is_git_repo(cwd):
         console.print(f"  [yellow]Warning: {cwd} is not a git repository, skipping commit[/]")
@@ -58,7 +60,8 @@ def commit_iteration(iteration: int, summary: str, cwd: str) -> str | None:
     subprocess.run(["git", "add", "-A"], cwd=cwd, check=True)
 
     clean_summary = summary.replace("\n", " ").strip()[:72]
-    message = f"looper: iteration {iteration} -- {clean_summary}"
+    agent_tag = f" ({agent_name})" if agent_name else ""
+    message = f"looper: iteration {iteration}{agent_tag} -- {clean_summary}"
 
     subprocess.run(
         ["git", "commit", "-m", message],

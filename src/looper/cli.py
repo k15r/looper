@@ -15,7 +15,7 @@ from rich.console import Console
 from looper import display
 from looper.analyzer import analyze_prompt
 from looper.loop import run_loop
-from looper.models import LoopConfig, SandboxSettings, ViolationMode
+from looper.models import AgentConfig, LoopConfig, SandboxSettings, ViolationMode
 
 app = typer.Typer(
     name="looper",
@@ -69,17 +69,68 @@ def _load_config(config_path: Path) -> dict:
     return data
 
 
-@app.command()
-def run(
+def _build_agents_from_config(cfg_data: dict) -> list[AgentConfig]:
+    """Parse the agents list from a config dict."""
+    raw_agents = cfg_data.get("agents", [])
+    if not raw_agents:
+        return []
+    agents = []
+    for raw in raw_agents:
+        sandbox = None
+        if "sandbox" in raw:
+            sandbox = SandboxSettings.model_validate(raw["sandbox"])
+        agents.append(
+            AgentConfig(
+                name=raw["name"],
+                prompt=raw.get("prompt"),
+                prompt_file=raw.get("prompt_file"),
+                model=raw.get("model"),
+                weight=raw.get("weight", 1.0),
+                sandbox=sandbox,
+            )
+        )
+    return agents
+
+
+def _build_loop_config(cfg_data: dict, **cli_overrides) -> LoopConfig:
+    """Build LoopConfig from config file loop section + CLI flag overrides."""
+    loop_section = cfg_data.get("loop", {})
+    return LoopConfig(
+        max_iterations=cli_overrides.get("max_iterations") or loop_section.get("max_iterations"),
+        success_condition=(
+            cli_overrides.get("success_condition") or loop_section.get("success_condition")
+        ),
+        indefinite=cli_overrides.get("indefinite") or loop_section.get("indefinite", False),
+        on_violation=cli_overrides.get("on_violation", ViolationMode.DENY),
+    )
+
+
+@app.command("configure")
+def configure_cmd(
+    output: str = typer.Option(
+        "looper.yaml",
+        "--output",
+        "-o",
+        help="Output file path for the generated config.",
+    ),
+) -> None:
+    """Interactively build a looper config file."""
+    from looper.configure import run_configure
+
+    run_configure(output_path=output)
+
+
+@app.command("run")
+def run_cmd(
     prompt: Optional[str] = typer.Argument(  # noqa: UP007
         None,
-        help="The task prompt.",
+        help="The task prompt (single-agent mode).",
     ),
     model: Optional[str] = typer.Option(  # noqa: UP007
         None,
         "--model",
         "-m",
-        help="Claude model to use.",
+        help="Claude model to use (single-agent mode).",
     ),
     select_model: bool = typer.Option(
         False,
@@ -156,23 +207,43 @@ def run(
     if config:
         cfg_data = _load_config(config)
 
-    if prompt and prompt_file:
-        console.print("[red]Cannot use both PROMPT argument and --prompt-file.[/]")
-        raise typer.Exit(1)
+    # --- detect multi-agent mode ---
+    agents = _build_agents_from_config(cfg_data)
+    multi_agent = len(agents) > 0
 
-    if prompt_file:
-        try:
-            effective_prompt = prompt_file.read_text().strip()
-        except OSError as exc:
-            console.print(f"[red]Failed to read prompt file: {exc}[/]")
-            raise typer.Exit(1)
+    if multi_agent:
+        if prompt or prompt_file:
+            console.print(
+                "[yellow]Config contains agents -- ignoring positional prompt / --prompt-file.[/]"
+            )
+        # validate all agents have a prompt source
+        for a in agents:
+            if not a.prompt and not a.prompt_file:
+                console.print(f"[red]Agent '{a.name}' has neither prompt nor prompt_file.[/]")
+                raise typer.Exit(1)
+        effective_prompt = ""
     else:
-        effective_prompt = prompt or cfg_data.get("prompt")
+        # --- single-agent prompt resolution ---
+        if prompt and prompt_file:
+            console.print("[red]Cannot use both PROMPT argument and --prompt-file.[/]")
+            raise typer.Exit(1)
 
-    if not effective_prompt:
-        console.print("[red]No prompt provided. Pass as argument, --prompt-file, or --config.[/]")
-        raise typer.Exit(1)
+        if prompt_file:
+            try:
+                effective_prompt = prompt_file.read_text().strip()
+            except OSError as exc:
+                console.print(f"[red]Failed to read prompt file: {exc}[/]")
+                raise typer.Exit(1)
+        else:
+            effective_prompt = prompt or cfg_data.get("prompt", "")
 
+        if not effective_prompt:
+            console.print(
+                "[red]No prompt provided. Pass as argument, --prompt-file, or --config.[/]"
+            )
+            raise typer.Exit(1)
+
+    # --- resolve working directory ---
     work_dir = os.path.abspath(cwd or cfg_data.get("cwd", "."))
 
     from looper.git_ops import get_git_root, is_git_repo
@@ -189,19 +260,33 @@ def run(
         work_dir = git_root
     console.print(f"[dim]Working directory: {work_dir}[/]")
 
-    resolved_model = _resolve_model(
-        model or cfg_data.get("model"),
-        select_model,
-    )
+    # --- resolve model (single-agent only) ---
+    resolved_model: str | None = None
+    if not multi_agent:
+        resolved_model = _resolve_model(
+            model or cfg_data.get("model"),
+            select_model,
+        )
 
-    loop_config = LoopConfig(
-        max_iterations=max_iterations or cfg_data.get("max_iterations"),
-        success_condition=success_condition or cfg_data.get("success_condition"),
-        indefinite=indefinite or cfg_data.get("indefinite", False),
+    # --- loop config (CLI flags override config file) ---
+    loop_config = _build_loop_config(
+        cfg_data,
+        max_iterations=max_iterations,
+        success_condition=success_condition,
+        indefinite=indefinite,
         on_violation=on_violation,
     )
 
+    # --- follow can come from config too ---
+    effective_follow = follow or cfg_data.get("loop", {}).get("follow", False)
+
     sandbox_override = cfg_data.get("sandbox")
+
+    if multi_agent:
+        console.print(f"[bold]Multi-agent mode: {len(agents)} agents configured[/]")
+        for a in agents:
+            pct = a.weight / sum(ag.weight for ag in agents) * 100
+            console.print(f"  [cyan]{a.name}[/] -- weight {a.weight} ({pct:.0f}%), model: {a.model or '(default)'}")
 
     asyncio.run(
         _run_async(
@@ -212,7 +297,8 @@ def run(
             skip_analysis=skip_analysis,
             work_dir=work_dir,
             dry_run=dry_run,
-            follow=follow,
+            follow=effective_follow,
+            agents=agents if multi_agent else None,
         )
     )
 
@@ -226,28 +312,55 @@ async def _run_async(
     work_dir: str,
     dry_run: bool,
     follow: bool = False,
+    agents: list[AgentConfig] | None = None,
 ) -> None:
-    # --- Phase 1: Determine sandbox settings ---
-    if sandbox_override:
-        sandbox = SandboxSettings.model_validate(sandbox_override)
-        console.print("[dim]Using sandbox settings from config file.[/]")
-    elif skip_analysis:
-        sandbox = SandboxSettings()
-        console.print("[dim]Using default sandbox settings (analysis skipped).[/]")
-    else:
-        console.print("[bold]Analyzing prompt...[/]")
-        sandbox = await analyze_prompt(prompt, model=model)
+    multi_agent = agents is not None and len(agents) > 0
 
-    # --- Phase 2: User approval ---
-    approved = display.show_sandbox_for_approval(sandbox)
-    if approved is None:
-        console.print("[yellow]Rejected. Aborting.[/]")
-        raise typer.Exit(0)
-    sandbox = approved
+    # --- Phase 1: Determine sandbox settings ---
+    if multi_agent:
+        # Each agent has its own sandbox; use a permissive default for shared fallback
+        sandbox = SandboxSettings()
+        # Approve per-agent sandboxes that are explicitly set
+        for a in agents:
+            if a.sandbox:
+                console.print(f"\n[bold]Sandbox for agent '{a.name}':[/]")
+                approved = display.show_sandbox_for_approval(a.sandbox)
+                if approved is None:
+                    console.print(f"[yellow]Sandbox for '{a.name}' rejected. Aborting.[/]")
+                    raise typer.Exit(0)
+                a.sandbox = approved
+            elif not skip_analysis:
+                console.print(f"\n[bold]Analyzing prompt for agent '{a.name}'...[/]")
+                suggested = await analyze_prompt(a.resolved_prompt(), model=a.model or model)
+                approved = display.show_sandbox_for_approval(suggested)
+                if approved is None:
+                    console.print(f"[yellow]Sandbox for '{a.name}' rejected. Aborting.[/]")
+                    raise typer.Exit(0)
+                a.sandbox = approved
+            else:
+                a.sandbox = SandboxSettings()
+    else:
+        if sandbox_override:
+            sandbox = SandboxSettings.model_validate(sandbox_override)
+            console.print("[dim]Using sandbox settings from config file.[/]")
+        elif skip_analysis:
+            sandbox = SandboxSettings()
+            console.print("[dim]Using default sandbox settings (analysis skipped).[/]")
+        else:
+            console.print("[bold]Analyzing prompt...[/]")
+            sandbox = await analyze_prompt(prompt, model=model)
+
+        # --- Phase 2: User approval ---
+        approved = display.show_sandbox_for_approval(sandbox)
+        if approved is None:
+            console.print("[yellow]Rejected. Aborting.[/]")
+            raise typer.Exit(0)
+        sandbox = approved
 
     if dry_run:
         console.print("[yellow]Dry run -- would start loop with the above settings.[/]")
-        console.print(f"  Prompt: {prompt[:100]}...")
+        if not multi_agent:
+            console.print(f"  Prompt: {prompt[:100]}...")
         console.print(f"  Max iterations: {loop_config.effective_max}")
         console.print(f"  Model: {model or '(default)'}")
         raise typer.Exit(0)
@@ -262,6 +375,7 @@ async def _run_async(
         cwd=work_dir,
         model=model,
         follow=follow,
+        agents=agents,
     )
 
     # --- Phase 4: Summary ---
