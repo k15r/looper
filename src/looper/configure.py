@@ -12,8 +12,12 @@ from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
+from looper import LOOPER_DIR, CONFIG_FILE, PROMPTS_DIR
+
 console = Console()
 _path_completer = PathCompleter(expanduser=True)
+
+DEFAULT_OUTPUT = str(Path(LOOPER_DIR) / CONFIG_FILE)
 
 
 def _ask_file_path(label: str, default: str = "") -> str:
@@ -21,10 +25,14 @@ def _ask_file_path(label: str, default: str = "") -> str:
     return pt_prompt(f"{label}: ", completer=_path_completer, default=default).strip()
 
 
-def run_configure(output_path: str = "looper.yaml") -> None:
+def run_configure(output_path: str = DEFAULT_OUTPUT) -> None:
     """Walk the user through building a looper config and write it to YAML."""
     console.rule("[bold]Looper Configuration Builder")
     console.print()
+
+    # ensure the .looper directory exists
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
 
     config: dict = {}
 
@@ -50,7 +58,6 @@ def run_configure(output_path: str = "looper.yaml") -> None:
 
     # --- write ---
     console.print()
-    out = Path(output_path)
     out.write_text(yaml.dump(config, default_flow_style=False, sort_keys=False))
     console.print(f"[green]Config written to {out.resolve()}[/]")
 
@@ -123,9 +130,8 @@ def _configure_agents_from_split(output_path: str) -> tuple[list[dict], list[str
     if choice == "r":
         return _configure_agents_manual(), []
 
-    # determine prompts directory next to the output config
-    prompts_dir = Path(output_path).parent / "prompts"
-    prompts_dir.mkdir(exist_ok=True)
+    prompts_dir = Path(output_path).parent / PROMPTS_DIR
+    prompts_dir.mkdir(parents=True, exist_ok=True)
 
     agents: list[dict] = []
     for s in suggestions:

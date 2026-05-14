@@ -12,10 +12,12 @@ import typer
 import yaml
 from rich.console import Console
 
-from looper import display
+from looper import LOOPER_DIR, CONFIG_FILE, display
 from looper.analyzer import analyze_prompt
 from looper.loop import run_loop
 from looper.models import AgentConfig, LoopConfig, SandboxSettings, ViolationMode
+
+DEFAULT_CONFIG = str(Path(LOOPER_DIR) / CONFIG_FILE)
 
 app = typer.Typer(
     name="looper",
@@ -108,7 +110,7 @@ def _build_loop_config(cfg_data: dict, **cli_overrides) -> LoopConfig:
 @app.command("configure")
 def configure_cmd(
     output: str = typer.Option(
-        "looper.yaml",
+        DEFAULT_CONFIG,
         "--output",
         "-o",
         help="Output file path for the generated config.",
@@ -206,6 +208,11 @@ def run_cmd(
     cfg_data: dict = {}
     if config:
         cfg_data = _load_config(config)
+    else:
+        auto_config = Path(DEFAULT_CONFIG)
+        if auto_config.is_file():
+            console.print(f"[dim]Auto-detected config: {auto_config.resolve()}[/]")
+            cfg_data = _load_config(auto_config)
 
     # --- detect multi-agent mode ---
     agents = _build_agents_from_config(cfg_data)

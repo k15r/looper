@@ -47,15 +47,30 @@ uv run looper run -f task.md --follow
 Multiple agents, each with their own prompt, model, and probability weight.
 Each iteration randomly selects an agent based on weights.
 
-```bash
-# Build a config interactively
-uv run looper configure -o looper.yaml
+All looper configuration and prompts live in the `.looper/` directory:
 
-# Run with a config file
-uv run looper run --config looper.yaml --follow
+```
+.looper/
+  config.yaml          # main config file
+  prompts/             # auto-generated sub-agent prompts
+    _source_task.md    # original combined prompt (moved here for isolation)
+    documenter.md
+    linter.md
+    test-writer.md
 ```
 
-Example `looper.yaml`:
+```bash
+# Build a config interactively (writes to .looper/config.yaml)
+uv run looper configure
+
+# Run -- auto-discovers .looper/config.yaml
+uv run looper run --follow
+
+# Or point to a specific config
+uv run looper run --config .looper/config.yaml --follow
+```
+
+Example `.looper/config.yaml`:
 
 ```yaml
 loop:
@@ -63,9 +78,14 @@ loop:
   on_violation: ask
   follow: true
 
+deny_prompt_files:
+  - .looper/prompts/_source_task.md
+  - .looper/prompts/documenter.md
+  - .looper/prompts/linter.md
+
 agents:
   - name: documenter
-    prompt_file: prompts/document.md
+    prompt_file: .looper/prompts/documenter.md
     model: anthropic--claude-4.5-haiku
     weight: 40
     sandbox:
