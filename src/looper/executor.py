@@ -135,7 +135,12 @@ async def run_iteration(
     from looper.retry import retry_async_generator
 
     async def _prompt_iter():
-        yield full_prompt
+        yield {
+            "type": "user",
+            "message": {"role": "user", "content": full_prompt},
+            "parent_tool_use_id": None,
+            "session_id": "",
+        }
 
     state = _StreamState(follow=follow)
     result_text = ""
