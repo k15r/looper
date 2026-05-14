@@ -39,9 +39,13 @@ than missing one the agent will need.
 - Set network to true only if the task explicitly needs web access.
 
 CRITICAL -- how to detect required permissions:
-1. EXPLICIT references: if the prompt mentions a file by name (e.g. \
-"update found-patterns.md", "write to docs/"), that file/directory MUST be \
-in the write patterns.
+1. EXPLICIT FILE REFERENCES: every file or directory mentioned by name in the \
+prompt MUST appear in file_patterns_read. The agent cannot do its job if it \
+cannot read files the prompt tells it to work with. Scan the entire prompt \
+for filenames (e.g. "found-patterns.md", "src/utils.py"), paths \
+(e.g. "docs/api/"), and glob patterns (e.g. "tests/**/*.py") and add them \
+ALL to file_patterns_read. If a write verb is associated with the file, also \
+add it to file_patterns_write.
 2. IMPLICIT operations: if the prompt says "document", "create", "add", \
 "write", "update", "fix", "refactor", "edit", etc., the agent will need \
 Write and Edit tools plus appropriate write patterns for the target files.
@@ -51,9 +55,10 @@ patterns file), the agent MUST have BOTH read AND write access to it.
 4. OUTPUT files: if the task produces output (docs, code, configs), include \
 write patterns for the output locations.
 5. When a file listing is provided, cross-reference it with the prompt to \
-identify specific files and directories mentioned or implied.
-6. When in doubt about a write pattern, INCLUDE IT -- the user will review \
-and can remove it. A missing permission causes the agent to fail silently.
+identify specific files and directories mentioned or implied. Every match \
+MUST be readable.
+6. When in doubt, INCLUDE the pattern -- the user will review and can remove \
+it. A missing permission causes the agent to fail silently.
 """
 
 
@@ -167,42 +172,52 @@ _DIR_REF = re.compile(
 def _patch_from_prompt(
     settings: SandboxSettings, prompt: str, cwd: str | None,
 ) -> SandboxSettings:
-    """Scan the prompt for file references and ensure the sandbox covers them."""
+    """Scan the prompt for file references and ensure the sandbox covers them.
+
+    Every explicitly mentioned file or directory is guaranteed readable.
+    Files near write verbs also get write access.
+    """
     import os
 
-    # collect all file-like references from the prompt
     file_refs = set(_FILE_REF.findall(prompt))
     dir_refs = set(_DIR_REF.findall(prompt))
 
-    # cross-reference with actual filesystem to confirm real paths
     real_files: set[str] = set()
     real_dirs: set[str] = set()
     if cwd:
         for ref in file_refs:
-            candidate = os.path.join(cwd, ref)
-            if os.path.exists(candidate):
+            if os.path.exists(os.path.join(cwd, ref)):
                 real_files.add(ref)
         for ref in dir_refs:
-            candidate = os.path.join(cwd, ref)
-            if os.path.isdir(candidate):
+            if os.path.isdir(os.path.join(cwd, ref)):
                 real_dirs.add(ref)
 
-    # detect if the prompt implies write operations
-    has_write_intent = bool(_WRITE_VERBS.search(prompt))
+    # --- ensure every mentioned file/dir is readable ---
+    read_patterns_to_add: list[str] = []
+    for ref in file_refs:
+        if ref in real_files or not cwd:
+            read_patterns_to_add.append(ref)
+    for ref in dir_refs:
+        if ref in real_dirs or not cwd:
+            d = ref.rstrip("/")
+            read_patterns_to_add.append(f"{d}/**")
 
+    for pat in read_patterns_to_add:
+        if pat not in settings.file_patterns_read:
+            settings.file_patterns_read.append(pat)
+
+    # --- files near write verbs also need write access ---
+    has_write_intent = bool(_WRITE_VERBS.search(prompt))
     needs_write_tool = False
     write_patterns_to_add: list[str] = []
 
-    # any file mentioned alongside a write verb needs write access
     if has_write_intent:
         for ref in file_refs:
-            # check if this file is near a write verb in the prompt
             for m in re.finditer(re.escape(ref), prompt):
                 context = prompt[max(0, m.start() - 100) : m.end() + 100]
                 if _WRITE_VERBS.search(context):
-                    pat = ref
                     if ref in real_files or not cwd:
-                        write_patterns_to_add.append(pat)
+                        write_patterns_to_add.append(ref)
                     needs_write_tool = True
                     break
 
