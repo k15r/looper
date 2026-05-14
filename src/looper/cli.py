@@ -355,35 +355,31 @@ async def _run_async(
     sandbox_changed = False
 
     # --- Phase 1: Determine sandbox settings ---
+    # Always re-analyze the prompt to catch permission changes, then show
+    # for approval.  If skip_analysis is set, use existing config or defaults.
     if multi_agent:
         sandbox = SandboxSettings()
         for a in agents:
-            if a.sandbox:
-                console.print(f"\n[bold]Sandbox for agent '{a.name}':[/]")
-                approved = display.show_sandbox_for_approval(a.sandbox)
-                if approved is None:
-                    console.print(f"[yellow]Sandbox for '{a.name}' rejected. Aborting.[/]")
-                    raise typer.Exit(0)
-                a.sandbox = approved
-                sandbox_changed = True
-            elif not skip_analysis:
+            if skip_analysis:
+                if not a.sandbox:
+                    a.sandbox = SandboxSettings()
+            else:
                 console.print(f"\n[bold]Analyzing prompt for agent '{a.name}'...[/]")
                 suggested = await analyze_prompt(a.resolved_prompt(), cwd=work_dir)
+                console.print(f"\n[bold]Sandbox for agent '{a.name}':[/]")
                 approved = display.show_sandbox_for_approval(suggested)
                 if approved is None:
                     console.print(f"[yellow]Sandbox for '{a.name}' rejected. Aborting.[/]")
                     raise typer.Exit(0)
                 a.sandbox = approved
                 sandbox_changed = True
-            else:
-                a.sandbox = SandboxSettings()
     else:
-        if sandbox_override:
-            sandbox = SandboxSettings.model_validate(sandbox_override)
-            console.print("[dim]Using sandbox settings from config file.[/]")
-        elif skip_analysis:
-            sandbox = SandboxSettings()
-            console.print("[dim]Using default sandbox settings (analysis skipped).[/]")
+        if skip_analysis:
+            if sandbox_override:
+                sandbox = SandboxSettings.model_validate(sandbox_override)
+            else:
+                sandbox = SandboxSettings()
+            console.print("[dim]Using sandbox settings without re-analysis.[/]")
         else:
             console.print("[bold]Analyzing prompt...[/]")
             sandbox = await analyze_prompt(prompt, cwd=work_dir)
