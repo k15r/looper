@@ -52,6 +52,64 @@ def project_config_path(project_name: str) -> str:
     return str(Path(LOOPER_DIR) / PROJECTS_DIR / project_name / CONFIG_FILE)
 
 
+def migrate_to_project(
+    source_config: str,
+    project_name: str,
+    *,
+    remove_source: bool = False,
+) -> str:
+    """Migrate a standalone config into a named project.
+
+    Copies the config and all referenced prompt files into
+    .looper/projects/<name>/, updating prompt_file paths to be
+    project-relative. Returns the new config path.
+    """
+    import shutil
+
+    src = Path(source_config)
+    if not src.is_file():
+        raise FileNotFoundError(f"Source config not found: {source_config}")
+
+    data = load_config(source_config)
+    if not data:
+        raise ValueError(f"Source config is empty or invalid: {source_config}")
+
+    project_dir = Path(LOOPER_DIR) / PROJECTS_DIR / project_name
+    project_prompts = project_dir / PROMPTS_DIR
+    project_prompts.mkdir(parents=True, exist_ok=True)
+
+    def _migrate_prompt(entry: dict) -> None:
+        pf = entry.get("prompt_file")
+        if not pf:
+            return
+        src_file = Path(pf)
+        if not src_file.is_file():
+            return
+        dest = project_prompts / src_file.name
+        shutil.copy2(str(src_file), str(dest))
+        entry["prompt_file"] = str(dest)
+
+    for agent in data.get("agents", []):
+        _migrate_prompt(agent)
+
+    if data.get("setup"):
+        _migrate_prompt(data["setup"])
+    if data.get("teardown"):
+        _migrate_prompt(data["teardown"])
+
+    if data.get("prompt_file"):
+        _migrate_prompt(data)
+
+    dest_config = project_dir / CONFIG_FILE
+    save_config(data, str(dest_config))
+
+    if remove_source:
+        src.unlink()
+        console.print(f"[dim]Removed source config: {src}[/]")
+
+    return str(dest_config)
+
+
 def _ask_file_path(label: str, default: str = "") -> str:
     """Prompt for a file path with tab-completion."""
     return pt_prompt(f"{label}: ", completer=_path_completer, default=default).strip()

@@ -17,6 +17,7 @@ from looper.configure import (
     DEFAULT_OUTPUT,
     list_projects,
     load_config,
+    migrate_to_project,
     project_config_path,
     save_config,
 )
@@ -324,6 +325,44 @@ def projects_cmd() -> None:
         table.add_row(p["name"], agents, p["path"])
 
     console.print(table)
+
+
+@app.command("migrate")
+def migrate_cmd(
+    project_name: str = typer.Argument(
+        ...,
+        help="Name for the new project.",
+    ),
+    config: Optional[Path] = typer.Option(  # noqa: UP007
+        None,
+        "--config",
+        "-c",
+        help="Config file to migrate (default: .looper/config.yaml).",
+    ),
+    remove: bool = typer.Option(
+        False,
+        "--remove",
+        help="Remove the source config after migration.",
+    ),
+) -> None:
+    """Migrate a standalone config into a named project."""
+    source = str(config) if config else DEFAULT_CONFIG
+    if not Path(source).is_file():
+        console.print(f"[red]Config not found: {source}[/]")
+        raise typer.Exit(1)
+
+    dest = project_config_path(project_name)
+    if Path(dest).is_file():
+        console.print(f"[red]Project '{project_name}' already exists: {dest}[/]")
+        raise typer.Exit(1)
+
+    try:
+        new_path = migrate_to_project(source, project_name, remove_source=remove)
+    except (FileNotFoundError, ValueError) as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1)
+
+    console.print(f"[green]Migrated to project '{project_name}': {new_path}[/]")
 
 
 @app.command("run")

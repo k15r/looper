@@ -99,6 +99,11 @@ uv run looper projects
 
 # Refine a project's prompts
 uv run looper refine --project pattern-docs
+
+# Migrate an existing config into a project
+uv run looper migrate my-project
+uv run looper migrate my-project --config path/to/config.yaml
+uv run looper migrate my-project --remove   # delete the source config after
 ```
 
 The `--project` and `--config` flags are mutually exclusive. When neither is
@@ -260,6 +265,16 @@ prompt into multiple sub-agents via Claude, or manual agent-by-agent setup.
 ### `looper projects`
 
 List all available projects in `.looper/projects/` with their agent names.
+
+### `looper migrate`
+
+Move a standalone config into a named project, copying prompt files.
+
+| Flag | Short | Description |
+|------|-------|-------------|
+| `PROJECT_NAME` | | Name for the new project (required) |
+| `--config` | `-c` | Source config file (default: `.looper/config.yaml`) |
+| `--remove` | | Delete the source config after migration |
 
 ## How it works
 
