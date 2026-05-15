@@ -13,7 +13,13 @@ from rich.console import Console
 
 from looper import LOOPER_DIR, CONFIG_FILE, display
 from looper.analyzer import analyze_prompt
-from looper.configure import load_config, save_config, DEFAULT_OUTPUT
+from looper.configure import (
+    DEFAULT_OUTPUT,
+    list_projects,
+    load_config,
+    project_config_path,
+    save_config,
+)
 from looper.loop import run_loop
 from looper.models import AgentConfig, LoopConfig, SandboxSettings, ViolationMode
 
@@ -59,6 +65,36 @@ def _interactive_model_selection() -> str | None:
 
     console.print(f"Using model: [bold]{selected}[/]")
     return selected
+
+
+def _resolve_project(
+    project: str | None,
+    config: Path | None,
+) -> Path | None:
+    """Resolve --project to a config path, or return the explicit --config path.
+
+    When project is the empty string (flag given without a value), launches
+    an interactive picker.
+    """
+    if project is not None and config is not None:
+        console.print("[red]Cannot use both --project and --config.[/]")
+        raise typer.Exit(1)
+
+    if project is not None:
+        if project == "":
+            projects = list_projects()
+            selected = display.show_project_selection(projects)
+            if not selected:
+                raise typer.Exit(1)
+            project = selected
+        cfg = Path(project_config_path(project))
+        if not cfg.is_file():
+            console.print(f"[red]Project config not found: {cfg}[/]")
+            raise typer.Exit(1)
+        console.print(f"[dim]Using project: {project}[/]")
+        return cfg
+
+    return config
 
 
 def _load_config(config_path: Path) -> dict:
@@ -142,6 +178,12 @@ def refine_cmd(
         "-c",
         help="Load a looper config and refine its agents/setup/teardown.",
     ),
+    project: Optional[str] = typer.Option(  # noqa: UP007
+        None,
+        "--project",
+        "-p",
+        help="Select a named project to refine (from .looper/projects/).",
+    ),
     model: Optional[str] = typer.Option(  # noqa: UP007
         None,
         "--model",
@@ -155,9 +197,12 @@ def refine_cmd(
 
     \b
     Standalone: pass a prompt or --prompt-file to refine a single prompt.
-    Config:     pass --config (or omit to auto-detect .looper/config.yaml)
-                to browse and refine agents, setup, and teardown in-place.
+    Config:     pass --config, --project, or omit to auto-detect
+                .looper/config.yaml and refine agents in-place.
     """
+    resolved = _resolve_project(project, config)
+    config = resolved or config
+
     # --- config-aware mode ---
     if config or (not prompt and not prompt_file):
         cfg_path = config or Path(DEFAULT_CONFIG)
@@ -220,11 +265,46 @@ def configure_cmd(
         "-o",
         help="Output file path for the generated config.",
     ),
+    project: Optional[str] = typer.Option(  # noqa: UP007
+        None,
+        "--project",
+        "-p",
+        help="Create or reconfigure a named project in .looper/projects/.",
+    ),
 ) -> None:
     """Interactively build a looper config file."""
     from looper.configure import run_configure
 
+    if project is not None:
+        if project == "":
+            project = typer.prompt("Project name")
+        output = project_config_path(project)
+        console.print(f"[dim]Configuring project: {project}[/]")
+
     run_configure(output_path=output)
+
+
+@app.command("projects")
+def projects_cmd() -> None:
+    """List available projects in .looper/projects/."""
+    from rich.table import Table
+
+    projects = list_projects()
+    if not projects:
+        console.print("[dim]No projects found in .looper/projects/[/]")
+        console.print("  Create one with: looper configure --project <name>")
+        return
+
+    table = Table(title="Projects")
+    table.add_column("Name", style="bold cyan")
+    table.add_column("Agents")
+    table.add_column("Path", style="dim")
+
+    for p in projects:
+        agents = ", ".join(p["agents"]) if p["agents"] else "(none)"
+        table.add_row(p["name"], agents, p["path"])
+
+    console.print(table)
 
 
 @app.command("run")
@@ -271,6 +351,12 @@ def run_cmd(
         "--config",
         help="YAML config file.",
     ),
+    project: Optional[str] = typer.Option(  # noqa: UP007
+        None,
+        "--project",
+        "-p",
+        help="Run a named project from .looper/projects/.",
+    ),
     prompt_file: Optional[Path] = typer.Option(  # noqa: UP007
         None,
         "--prompt-file",
@@ -309,6 +395,9 @@ def run_cmd(
         logging.basicConfig(level=logging.DEBUG)
     else:
         logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+    resolved = _resolve_project(project, config)
+    config = resolved or config
 
     cfg_data: dict = {}
     if config:

@@ -127,6 +127,37 @@ def show_summary(results: list[IterationResult], reason: str) -> None:
             console.print(f"    [dim]{r.commit_sha}{tag}[/]")
 
 
+def show_project_selection(projects: list[dict]) -> str | None:
+    """Display a numbered list of projects and return the selected name."""
+    if not projects:
+        console.print("[red]No projects found in .looper/projects/[/]")
+        return None
+
+    table = Table(title="Available Projects")
+    table.add_column("#", style="bold", width=4)
+    table.add_column("Project", style="cyan")
+    table.add_column("Agents")
+    table.add_column("Models", style="dim")
+
+    for i, p in enumerate(projects, 1):
+        agents = p.get("agents", [])
+        agent_names = ", ".join(agents) if agents else "(none)"
+        table.add_row(str(i), p["name"], agent_names, "")
+
+    console.print(table)
+
+    choice = Prompt.ask(f"Select project [1-{len(projects)}]")
+    try:
+        idx = int(choice) - 1
+        if 0 <= idx < len(projects):
+            return projects[idx]["name"]
+    except ValueError:
+        pass
+
+    console.print("[red]Invalid selection.[/]")
+    return None
+
+
 def show_model_selection(models: list[dict]) -> str | None:
     """Display a numbered list of models and return the selected model ID."""
     if not models:

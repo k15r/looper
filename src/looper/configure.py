@@ -12,12 +12,44 @@ from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
-from looper import LOOPER_DIR, CONFIG_FILE, PROMPTS_DIR
+from looper import LOOPER_DIR, CONFIG_FILE, PROMPTS_DIR, PROJECTS_DIR
 
 console = Console()
 _path_completer = PathCompleter(expanduser=True)
 
 DEFAULT_OUTPUT = str(Path(LOOPER_DIR) / CONFIG_FILE)
+
+
+def list_projects() -> list[dict]:
+    """Scan .looper/projects/ and return metadata for each project.
+
+    Returns a list of dicts: {"name", "path", "agents", "loop"}.
+    """
+    projects_root = Path(LOOPER_DIR) / PROJECTS_DIR
+    if not projects_root.is_dir():
+        return []
+
+    results: list[dict] = []
+    for child in sorted(projects_root.iterdir()):
+        cfg_path = child / CONFIG_FILE
+        if not child.is_dir() or not cfg_path.is_file():
+            continue
+        data = load_config(str(cfg_path))
+        if not data:
+            continue
+        agents = data.get("agents", [])
+        results.append({
+            "name": child.name,
+            "path": str(cfg_path),
+            "agents": [a.get("name", "?") for a in agents],
+            "loop": data.get("loop", {}),
+        })
+    return results
+
+
+def project_config_path(project_name: str) -> str:
+    """Return the config file path for a named project."""
+    return str(Path(LOOPER_DIR) / PROJECTS_DIR / project_name / CONFIG_FILE)
 
 
 def _ask_file_path(label: str, default: str = "") -> str:

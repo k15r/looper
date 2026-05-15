@@ -56,12 +56,15 @@ All looper configuration and prompts live in the `.looper/` directory:
 
 ```
 .looper/
-  config.yaml          # main config file
-  prompts/             # auto-generated sub-agent prompts
-    _source_task.md    # original combined prompt (moved here for isolation)
-    documenter.md
-    linter.md
-    test-writer.md
+  config.yaml          # default config (used when no --project is given)
+  prompts/
+  projects/            # named project configs
+    pattern-docs/
+      config.yaml
+      prompts/
+    lint-fix/
+      config.yaml
+      prompts/
 ```
 
 ```bash
@@ -74,6 +77,32 @@ uv run looper run --follow
 # Or point to a specific config
 uv run looper run --config .looper/config.yaml --follow
 ```
+
+### Projects
+
+Projects let you maintain multiple pre-configured setups side by side. Each
+project lives in `.looper/projects/<name>/` with its own `config.yaml` and
+`prompts/` directory.
+
+```bash
+# Create a new project
+uv run looper configure --project pattern-docs
+
+# Run a named project
+uv run looper run --project pattern-docs --follow
+
+# Interactively pick a project
+uv run looper run --project
+
+# List all projects
+uv run looper projects
+
+# Refine a project's prompts
+uv run looper refine --project pattern-docs
+```
+
+The `--project` and `--config` flags are mutually exclusive. When neither is
+given, looper falls back to `.looper/config.yaml`.
 
 Example `.looper/config.yaml`:
 
@@ -162,6 +191,7 @@ agents, or remove existing ones. Commands inside the session:
 | `--ignore-exit` | | Ignore agent exit signal, run until max iterations or Ctrl+C |
 | `--on-violation` | | `deny` (default) or `ask` when sandbox is violated |
 | `--config` | | YAML config file (enables multi-agent if it has `agents`) |
+| `--project` | `-p` | Run a named project from `.looper/projects/`; interactive picker if no value |
 | `--prompt-file` | `-f` | Read prompt from a file |
 | `--follow` | | Stream the agent's conversation live |
 | `--skip-analysis` | | Skip prompt analysis, use defaults or config sandbox |
@@ -177,6 +207,7 @@ prompt into multiple sub-agents via Claude, or manual agent-by-agent setup.
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--output` | `-o` | Output file path (default: `.looper/config.yaml`) |
+| `--project` | `-p` | Create or reconfigure a named project in `.looper/projects/` |
 
 ### `looper refine`
 
@@ -186,7 +217,12 @@ prompt into multiple sub-agents via Claude, or manual agent-by-agent setup.
 | `--prompt-file` | `-f` | Read the initial prompt from a file |
 | `--output` | `-o` | Write the refined prompt to a file |
 | `--config` | `-c` | Load a config and refine its agents in-place |
+| `--project` | `-p` | Select a named project to refine |
 | `--model` | `-m` | Model to use for the refinement conversation |
+
+### `looper projects`
+
+List all available projects in `.looper/projects/` with their agent names.
 
 ## How it works
 
