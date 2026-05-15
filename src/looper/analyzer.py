@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -10,6 +11,12 @@ from looper.client import get_anthropic_client
 from looper.models import SandboxSettings
 
 logger = logging.getLogger(__name__)
+
+
+def prompt_hash(prompt: str) -> str:
+    """Return a short SHA-256 hash of the prompt for change detection."""
+    return hashlib.sha256(prompt.encode()).hexdigest()[:16]
+
 
 ANALYSIS_SYSTEM_PROMPT = """\
 You are a security analyzer for an autonomous coding agent.

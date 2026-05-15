@@ -194,7 +194,7 @@ agents, or remove existing ones. Commands inside the session:
 | `--project` | `-p` | Run a named project from `.looper/projects/`; interactive picker if no value |
 | `--prompt-file` | `-f` | Read prompt from a file |
 | `--follow` | | Stream the agent's conversation live |
-| `--skip-analysis` | | Skip prompt analysis, use defaults or config sandbox |
+| `--reanalyze` | | Force re-analysis of sandbox settings even if cached |
 | `--cwd` | | Working directory (defaults to git root) |
 | `--dry-run` | | Show what would happen without executing |
 | `--verbose` | `-v` | Enable debug logging |
@@ -228,6 +228,9 @@ List all available projects in `.looper/projects/` with their agent names.
 
 1. **Analyze** -- each agent's prompt is sent to Claude (read-only) to suggest
    sandbox settings: allowed tools, file patterns, bash commands, network access.
+   Approved settings and a prompt hash are persisted to the config file. On
+   subsequent runs, analysis is skipped when the prompt is unchanged. Pass
+   `--reanalyze` to force a fresh analysis.
 2. **Approve** -- settings are displayed for review. Approve, edit, or reject.
    Approved settings are persisted back to the config file.
 3. **Loop** -- each iteration runs: setup (optional) → main agent (weighted

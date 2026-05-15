@@ -98,6 +98,10 @@ class AgentConfig(BaseModel):
         default=None,
         description="Per-agent sandbox settings. Falls back to analysis or defaults.",
     )
+    prompt_hash: Optional[str] = Field(
+        default=None,
+        description="SHA-256 prefix of the prompt at the time sandbox was last analyzed.",
+    )
 
     def resolved_prompt(self) -> str:
         """Return the prompt text, reading from file if needed."""

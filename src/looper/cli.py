@@ -12,7 +12,7 @@ import typer
 from rich.console import Console
 
 from looper import LOOPER_DIR, CONFIG_FILE, display
-from looper.analyzer import analyze_prompt
+from looper.analyzer import analyze_prompt, prompt_hash
 from looper.configure import (
     DEFAULT_OUTPUT,
     list_projects,
@@ -118,6 +118,7 @@ def _build_agent_config(raw: dict, default_name: str = "agent") -> AgentConfig:
         model=raw.get("model"),
         weight=raw.get("weight", 1.0),
         sandbox=sandbox,
+        prompt_hash=raw.get("_prompt_hash"),
     )
 
 
@@ -363,10 +364,10 @@ def run_cmd(
         "-f",
         help="Read the prompt from a file instead of the command line.",
     ),
-    skip_analysis: bool = typer.Option(
+    reanalyze: bool = typer.Option(
         False,
-        "--skip-analysis",
-        help="Skip prompt analysis, use defaults or config sandbox.",
+        "--reanalyze",
+        help="Force re-analysis of sandbox settings even if cached.",
     ),
     cwd: Optional[str] = typer.Option(  # noqa: UP007
         None,
@@ -507,7 +508,7 @@ def run_cmd(
             model=resolved_model,
             loop_config=loop_config,
             sandbox_override=sandbox_override,
-            skip_analysis=skip_analysis,
+            reanalyze=reanalyze,
             work_dir=work_dir,
             dry_run=dry_run,
             follow=effective_follow,
@@ -526,20 +527,42 @@ def _persist_sandbox(
     *,
     agents: list[AgentConfig] | None = None,
     sandbox: SandboxSettings | None = None,
+    prompt_hash_value: str | None = None,
 ) -> None:
-    """Write approved sandbox settings back into the config file."""
+    """Write approved sandbox settings and prompt hashes back into the config file."""
     if agents:
         raw_agents = cfg_data.get("agents", [])
         agent_map = {a["name"]: a for a in raw_agents}
         for a in agents:
             if a.sandbox and a.name in agent_map:
                 agent_map[a.name]["sandbox"] = a.sandbox.model_dump(exclude_defaults=False)
+                if a.prompt_hash:
+                    agent_map[a.name]["_prompt_hash"] = a.prompt_hash
         cfg_data["agents"] = list(agent_map.values())
     elif sandbox:
         cfg_data["sandbox"] = sandbox.model_dump(exclude_defaults=False)
+        if prompt_hash_value:
+            cfg_data["_prompt_hash"] = prompt_hash_value
 
     save_config(cfg_data, config_path)
     console.print("[dim]Sandbox settings persisted to config.[/]")
+
+
+def _needs_analysis(
+    agent: AgentConfig,
+    reanalyze: bool,
+) -> bool:
+    """Determine whether an agent's sandbox needs (re-)analysis."""
+    if reanalyze:
+        return True
+    if not agent.sandbox:
+        return True
+    if not agent.prompt_hash:
+        return True
+    current = prompt_hash(agent.resolved_prompt())
+    if current != agent.prompt_hash:
+        return True
+    return False
 
 
 async def _run_async(
@@ -547,7 +570,7 @@ async def _run_async(
     model: str | None,
     loop_config: LoopConfig,
     sandbox_override: dict | None,
-    skip_analysis: bool,
+    reanalyze: bool,
     work_dir: str,
     dry_run: bool,
     follow: bool = False,
@@ -561,51 +584,54 @@ async def _run_async(
     cfg_data = cfg_data or {}
     sandbox_changed = False
 
-    async def _analyze_agent(a: AgentConfig, label: str) -> None:
+    async def _resolve_agent_sandbox(a: AgentConfig, label: str) -> None:
         nonlocal sandbox_changed
-        if skip_analysis:
-            if not a.sandbox:
-                a.sandbox = SandboxSettings()
-        else:
-            console.print(f"\n[bold]Analyzing prompt for {label}...[/]")
-            suggested = await analyze_prompt(a.resolved_prompt(), cwd=work_dir)
-            console.print(f"\n[bold]Sandbox for {label}:[/]")
-            approved = display.show_sandbox_for_approval(suggested)
-            if approved is None:
-                console.print(f"[yellow]Sandbox for {label} rejected. Aborting.[/]")
-                raise typer.Exit(0)
-            a.sandbox = approved
-            sandbox_changed = True
+        if not _needs_analysis(a, reanalyze):
+            console.print(f"  [dim]{label}: using cached sandbox[/]")
+            return
+
+        console.print(f"\n[bold]Analyzing prompt for {label}...[/]")
+        suggested = await analyze_prompt(a.resolved_prompt(), cwd=work_dir)
+        console.print(f"\n[bold]Sandbox for {label}:[/]")
+        approved = display.show_sandbox_for_approval(suggested)
+        if approved is None:
+            console.print(f"[yellow]Sandbox for {label} rejected. Aborting.[/]")
+            raise typer.Exit(0)
+        a.sandbox = approved
+        a.prompt_hash = prompt_hash(a.resolved_prompt())
+        sandbox_changed = True
 
     # --- Phase 1: Determine sandbox settings ---
     if multi_agent:
         sandbox = SandboxSettings()
         for a in agents:
-            await _analyze_agent(a, f"agent '{a.name}'")
+            await _resolve_agent_sandbox(a, f"agent '{a.name}'")
     else:
-        if skip_analysis:
-            if sandbox_override:
-                sandbox = SandboxSettings.model_validate(sandbox_override)
-            else:
-                sandbox = SandboxSettings()
-            console.print("[dim]Using sandbox settings without re-analysis.[/]")
-        else:
+        current_hash = prompt_hash(prompt)
+        stored_hash = cfg_data.get("_prompt_hash")
+        has_sandbox = sandbox_override is not None
+        need_analysis = reanalyze or not has_sandbox or not stored_hash or stored_hash != current_hash
+
+        if need_analysis:
             console.print("[bold]Analyzing prompt...[/]")
             sandbox = await analyze_prompt(prompt, cwd=work_dir)
-            sandbox_changed = True
 
-        approved = display.show_sandbox_for_approval(sandbox)
-        if approved is None:
-            console.print("[yellow]Rejected. Aborting.[/]")
-            raise typer.Exit(0)
-        if approved != sandbox:
+            approved = display.show_sandbox_for_approval(sandbox)
+            if approved is None:
+                console.print("[yellow]Rejected. Aborting.[/]")
+                raise typer.Exit(0)
+            if approved != sandbox:
+                sandbox_changed = True
+            sandbox = approved
             sandbox_changed = True
-        sandbox = approved
+        else:
+            sandbox = SandboxSettings.model_validate(sandbox_override)
+            console.print("[dim]Using cached sandbox settings.[/]")
 
     if setup_agent:
-        await _analyze_agent(setup_agent, "setup")
+        await _resolve_agent_sandbox(setup_agent, "setup")
     if teardown_agent:
-        await _analyze_agent(teardown_agent, "teardown")
+        await _resolve_agent_sandbox(teardown_agent, "teardown")
 
     # --- Phase 1b: Persist approved sandbox settings ---
     if sandbox_changed:
@@ -613,6 +639,7 @@ async def _run_async(
             config_path, cfg_data,
             agents=agents if multi_agent else None,
             sandbox=sandbox if not multi_agent else None,
+            prompt_hash_value=prompt_hash(prompt) if not multi_agent else None,
         )
 
     if dry_run:
