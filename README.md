@@ -177,6 +177,42 @@ In config mode, you can browse agents, refine individual prompts, add new
 agents, or remove existing ones. Commands inside the session:
 `/done` (finalize), `/show` (show current draft), `/quit` (exit), `/back` (return to menu).
 
+### Fleet-wide refinement
+
+Fleet mode lets the LLM see all agents (setup, main agents, teardown) at once
+and reason holistically about the entire pipeline. It can rewrite prompts, add
+or remove agents, and adjust metadata (names, weights, models).
+
+```bash
+# Jump straight into fleet mode
+uv run looper refine --fleet
+
+# Fleet mode for a specific project
+uv run looper refine --project pattern-docs --fleet
+```
+
+You can also enter fleet mode from the config menu by pressing `f`.
+
+The LLM is not responsible for security/sandbox settings, but it can leave
+advisory hints as YAML frontmatter at the top of each prompt file:
+
+```markdown
+---
+writes_to:
+  - docs/**/*.md
+tools_hint: [Read, Write, Edit, Glob, Grep]
+bash_commands: [ruff]
+needs_network: false
+notes: "Only touches documentation files"
+---
+
+Your actual prompt starts here...
+```
+
+Recognized frontmatter keys: `writes_to`, `tools_hint`, `bash_commands`,
+`needs_network`, `notes`. These are hints for the security analyzer, not
+direct sandbox configuration.
+
 ## Commands
 
 ### `looper run`
@@ -219,6 +255,7 @@ prompt into multiple sub-agents via Claude, or manual agent-by-agent setup.
 | `--config` | `-c` | Load a config and refine its agents in-place |
 | `--project` | `-p` | Select a named project to refine |
 | `--model` | `-m` | Model to use for the refinement conversation |
+| `--fleet` | | Refine all agents holistically in one conversation |
 
 ### `looper projects`
 

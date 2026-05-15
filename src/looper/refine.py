@@ -6,11 +6,12 @@ import re
 import sys
 from pathlib import Path
 
+import yaml
 from prompt_toolkit import prompt as pt_prompt
 from prompt_toolkit.formatted_text import HTML
 from rich.console import Console
 from rich.panel import Panel
-from rich.prompt import Prompt
+from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
 from looper import LOOPER_DIR, PROMPTS_DIR
@@ -84,6 +85,165 @@ _FINAL_RE = re.compile(
     r"<final_prompt>\s*(.*?)\s*</final_prompt>", re.DOTALL,
 )
 
+# ---------------------------------------------------------------------------
+# Fleet-wide system prompt -- holistic refinement across all agents
+# ---------------------------------------------------------------------------
+
+FLEET_REFINE_SYSTEM = """\
+You are an expert prompt engineer for "looper" -- an autonomous execute/commit \
+loop powered by the Claude Agent SDK.
+
+## How looper works
+
+Looper runs agents in a loop. Each iteration:
+1. **Setup** (optional) -- a separate agent invocation that prepares the workspace \
+(e.g. pull latest changes, update a queue file).
+2. **Main agent** -- receives a prompt, works on it using tools (Read, Write, Edit, \
+Bash, Glob, Grep, WebSearch, WebFetch), then signals completion.
+3. **Teardown** (optional) -- a separate agent invocation for cleanup/validation \
+(e.g. run linters, verify output).
+4. **Commit** -- looper auto-commits changes.
+
+Key constraints the prompt author must understand:
+- Agents have NO memory across iterations. All coordination happens via the \
+filesystem (shared files, queue files, tracking files).
+- Each agent (setup, main, teardown) runs in complete isolation -- they never \
+share conversation context.
+- The agent signals "[LOOPER:DONE]" when its iteration work is finished, or \
+"[LOOPER:EXIT]" when there is truly nothing left to do across all iterations.
+- A sandbox restricts which files and tools the agent can access.
+- In multi-agent mode, multiple agent prompts are configured and one is randomly \
+selected per iteration based on weights.
+
+## Your job -- FLEET-WIDE refinement
+
+You are refining the **entire agent fleet** holistically. You see all agents \
+(setup, main agents, teardown) at once and can:
+
+1. **Rewrite** any or all prompts to improve clarity, coordination, and coverage.
+2. **Add** new sub-agents if the workload benefits from specialization.
+3. **Remove** agents that are redundant or should be merged.
+4. **Adjust metadata** (name, weight, model) for any agent.
+5. **Leave security hints** as YAML frontmatter in each prompt (see below).
+
+Think holistically: ensure agents complement each other, shared-state files are \
+consistent across the fleet, and the pipeline as a whole is coherent.
+
+## Security hints via frontmatter
+
+Each prompt can optionally start with YAML frontmatter (between `---` markers). \
+These are advisory hints for the security analyzer -- you are NOT configuring \
+the sandbox directly; you are leaving notes about what the agent will need.
+
+Recognized keys (all optional):
+- `writes_to` -- list of glob patterns the agent needs write access to
+- `tools_hint` -- list of tools the agent likely needs
+- `bash_commands` -- list of shell commands the agent needs
+- `needs_network` -- boolean, whether the agent needs web access
+- `notes` -- free-text notes for the security analyzer
+
+Example:
+```
+---
+writes_to:
+  - docs/**/*.md
+tools_hint: [Read, Write, Edit, Glob, Grep]
+---
+
+Your actual prompt starts here...
+```
+
+## Output format
+
+When asked to finalize, output the complete fleet between `<fleet>` and \
+`</fleet>` tags. Each agent is wrapped in `<agent>` tags with attributes:
+
+```
+<fleet>
+<agent name="agent-name" role="agent" weight="40" model="claude-sonnet-4-20250514">
+---
+writes_to:
+  - docs/**/*.md
+---
+
+The prompt content here...
+</agent>
+
+<agent name="prep" role="setup">
+Setup prompt content...
+</agent>
+</fleet>
+```
+
+Rules:
+- `role` must be one of: `agent`, `setup`, `teardown`
+- `weight` is optional (defaults to 1), only meaningful for role="agent"
+- `model` is optional (defaults to the system default)
+- There can be at most one `setup` and one `teardown`
+- Frontmatter inside the agent tags is optional
+- Include ALL agents in the output, even unchanged ones
+"""
+
+_FLEET_RE = re.compile(r"<fleet>\s*(.*?)\s*</fleet>", re.DOTALL)
+_AGENT_RE = re.compile(
+    r'<agent\s+([^>]*)>\s*(.*?)\s*</agent>',
+    re.DOTALL,
+)
+_AGENT_ATTR_RE = re.compile(r'(\w+)="([^"]*)"')
+
+
+def _parse_fleet_output(text: str) -> list[dict] | None:
+    """Parse the <fleet> block from LLM output into a list of agent dicts."""
+    fleet_match = _FLEET_RE.search(text)
+    if not fleet_match:
+        return None
+
+    agents: list[dict] = []
+    for m in _AGENT_RE.finditer(fleet_match.group(1)):
+        attrs_str, content = m.group(1), m.group(2)
+        attrs = dict(_AGENT_ATTR_RE.findall(attrs_str))
+        agents.append({
+            "name": attrs.get("name", "unnamed"),
+            "role": attrs.get("role", "agent"),
+            "weight": float(attrs.get("weight", "1")),
+            "model": attrs.get("model", ""),
+            "prompt_content": content.strip(),
+        })
+    return agents if agents else None
+
+
+# ---------------------------------------------------------------------------
+# Frontmatter utilities
+# ---------------------------------------------------------------------------
+
+_FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?\n)---\s*\n", re.DOTALL)
+
+
+def parse_frontmatter(content: str) -> tuple[dict, str]:
+    """Split YAML frontmatter from prompt body.
+
+    Returns (frontmatter_dict, body). If no frontmatter, returns ({}, content).
+    """
+    m = _FRONTMATTER_RE.match(content)
+    if not m:
+        return {}, content
+    try:
+        fm = yaml.safe_load(m.group(1))
+        if not isinstance(fm, dict):
+            return {}, content
+    except yaml.YAMLError:
+        return {}, content
+    body = content[m.end():]
+    return fm, body
+
+
+def render_with_frontmatter(frontmatter: dict, body: str) -> str:
+    """Combine a frontmatter dict and body into a prompt string."""
+    if not frontmatter:
+        return body
+    fm_str = yaml.dump(frontmatter, default_flow_style=False, sort_keys=False).rstrip()
+    return f"---\n{fm_str}\n---\n\n{body}"
+
 
 def _pick_refine_model() -> str:
     """Pick a capable model for prompt refinement."""
@@ -111,8 +271,24 @@ def _chat_loop(
     client,
     model: str,
     messages: list[dict],
+    system: str = REFINE_SYSTEM,
+    done_instruction: str | None = None,
+    show_instruction: str | None = None,
+    final_re: re.Pattern | None = None,
+    on_final: str | None = None,
 ) -> str | None:
-    """Interactive chat loop. Returns the final prompt or None."""
+    """Interactive chat loop. Returns the matched final text or None."""
+    done_instruction = done_instruction or (
+        "Please finalize the prompt now. Output the complete, refined "
+        "prompt between <final_prompt> and </final_prompt> tags."
+    )
+    show_instruction = show_instruction or (
+        "Show me the full current draft of the prompt as it stands, "
+        "incorporating all changes we've discussed so far."
+    )
+    final_re = final_re or _FINAL_RE
+    on_final = on_final or "[bold green]Final prompt[/]"
+
     while True:
         try:
             user_input = pt_prompt(
@@ -129,27 +305,21 @@ def _chat_loop(
             return None
 
         if user_input.lower() == "/done":
-            user_input = (
-                "Please finalize the prompt now. Output the complete, refined "
-                "prompt between <final_prompt> and </final_prompt> tags."
-            )
+            user_input = done_instruction
         elif user_input.lower() == "/show":
-            user_input = (
-                "Show me the full current draft of the prompt as it stands, "
-                "incorporating all changes we've discussed so far."
-            )
+            user_input = show_instruction
 
         messages.append({"role": "user", "content": user_input})
-        response_text = _send(client, model, messages)
+        response_text = _send(client, model, messages, system=system)
         if response_text is None:
             return None
         messages.append({"role": "assistant", "content": response_text})
 
-        final = _FINAL_RE.search(response_text)
+        final = final_re.search(response_text)
         if final:
             refined = final.group(1).strip()
             console.print()
-            console.print(Panel(refined, title="[bold green]Final prompt[/]"))
+            console.print(Panel(refined, title=on_final))
             return refined
 
 
@@ -157,6 +327,7 @@ def _send(
     client,
     model: str,
     messages: list[dict],
+    system: str = REFINE_SYSTEM,
 ) -> str | None:
     """Send messages and stream the response, retrying on rate limits."""
     from looper.retry import _is_retryable, _get_retry_after, MAX_RETRIES, BASE_DELAY, MAX_DELAY
@@ -167,7 +338,7 @@ def _send(
             with client.messages.stream(
                 model=model,
                 max_tokens=4096,
-                system=REFINE_SYSTEM,
+                system=system,
                 messages=messages,
             ) as stream:
                 chunks: list[str] = []
@@ -320,6 +491,153 @@ def _build_config_summary(cfg_data: dict) -> str:
     return "\n".join(parts)
 
 
+def _show_fleet_diff(
+    old_entries: list[tuple[str, str, dict | None]],
+    new_agents: list[dict],
+) -> None:
+    """Display a summary of what changed between old and new fleet."""
+    old_names = {(e[0], e[1]) for e in old_entries}
+    new_names = {(a["role"], a["name"]) for a in new_agents}
+
+    added = new_names - old_names
+    removed = old_names - new_names
+    kept = old_names & new_names
+
+    table = Table(title="Fleet Changes", show_lines=True)
+    table.add_column("Status", width=10)
+    table.add_column("Role", style="cyan", width=12)
+    table.add_column("Name")
+
+    for role, name in sorted(removed):
+        table.add_row("[red]removed[/]", role, name)
+    for a in new_agents:
+        key = (a["role"], a["name"])
+        if key in added:
+            table.add_row("[green]added[/]", a["role"], a["name"])
+        elif key in kept:
+            table.add_row("[dim]updated[/]", a["role"], a["name"])
+
+    console.print(table)
+
+
+def _apply_fleet_result(
+    cfg_data: dict,
+    new_agents: list[dict],
+    config_path: str,
+    prompts_dir: Path,
+) -> None:
+    """Apply parsed fleet output to config and prompt files."""
+    from looper.configure import save_config
+
+    prompts_dir.mkdir(parents=True, exist_ok=True)
+
+    cfg_data.pop("setup", None)
+    cfg_data.pop("teardown", None)
+    cfg_data["agents"] = []
+
+    for agent in new_agents:
+        role = agent["role"]
+        name = agent["name"]
+        content = agent["prompt_content"]
+
+        prompt_path = prompts_dir / f"{name}.md"
+        prompt_path.write_text(content + "\n")
+        console.print(f"  [dim]Wrote {prompt_path}[/]")
+
+        entry: dict = {"name": name, "prompt_file": str(prompt_path)}
+        if agent.get("model"):
+            entry["model"] = agent["model"]
+
+        if role == "setup":
+            cfg_data["setup"] = entry
+        elif role == "teardown":
+            cfg_data["teardown"] = entry
+        else:
+            entry["weight"] = agent.get("weight", 1)
+            cfg_data["agents"].append(entry)
+
+    save_config(cfg_data, config_path)
+
+
+def run_refine_fleet(
+    cfg_data: dict,
+    config_path: str,
+    model: str | None = None,
+) -> dict:
+    """Fleet-wide refinement: refine all agents holistically in one conversation."""
+    from looper.configure import save_config
+
+    client = get_anthropic_client()
+    refine_model = model or _pick_refine_model()
+
+    config_summary = _build_config_summary(cfg_data)
+    old_entries = _get_menu_entries(cfg_data)
+
+    console.print("\n[bold]Fleet-wide refinement[/]")
+    _print_help_banner(
+        refine_model,
+        extra_cmd="  [cyan]/back[/] -- return without saving",
+    )
+
+    messages: list[dict] = [{
+        "role": "user",
+        "content": (
+            "Here is my current looper fleet configuration. I want you to "
+            "review and refine all agents holistically.\n\n"
+            f"{config_summary}\n\n---\n\n"
+            "Analyze the fleet as a whole: are the agents well-coordinated? "
+            "Is there redundancy? Are shared-state files consistent? "
+            "Could the pipeline benefit from splitting, merging, or adding agents? "
+            "Suggest improvements."
+        ),
+    }]
+
+    response_text = _send(client, refine_model, messages, system=FLEET_REFINE_SYSTEM)
+    if response_text is None:
+        return cfg_data
+    messages.append({"role": "assistant", "content": response_text})
+
+    raw = _chat_loop(
+        client,
+        refine_model,
+        messages,
+        system=FLEET_REFINE_SYSTEM,
+        done_instruction=(
+            "Please finalize the entire fleet now. Output all agents between "
+            "<fleet> and </fleet> tags, using the format specified in your "
+            "instructions. Include ALL agents, even unchanged ones."
+        ),
+        show_instruction=(
+            "Show me the full current fleet as it stands, with all agents "
+            "and their prompts incorporating all changes discussed so far. "
+            "Use the <fleet>/<agent> format."
+        ),
+        final_re=_FLEET_RE,
+        on_final="[bold green]Final fleet[/]",
+    )
+
+    if raw is None:
+        return cfg_data
+
+    full_text = f"<fleet>{raw}</fleet>"
+    parsed = _parse_fleet_output(full_text)
+    if not parsed:
+        console.print("[red]Failed to parse fleet output.[/]")
+        return cfg_data
+
+    _show_fleet_diff(old_entries, parsed)
+
+    if not Confirm.ask("\nApply these changes?", default=True):
+        console.print("[yellow]Changes discarded.[/]")
+        return cfg_data
+
+    prompts_dir = Path(config_path).parent / PROMPTS_DIR
+    _apply_fleet_result(cfg_data, parsed, config_path, prompts_dir)
+
+    console.print("[green]Fleet updated.[/]")
+    return cfg_data
+
+
 def _show_config_menu(cfg_data: dict) -> None:
     """Display the config overview as a table."""
     table = Table(title="Current Configuration", show_lines=True)
@@ -352,7 +670,10 @@ def _show_config_menu(cfg_data: dict) -> None:
 
     console.print(table)
     console.print()
-    console.print("  [cyan]1-N[/] = refine    [cyan]a[/] = add new    [cyan]r[/] = remove    [cyan]q[/] = quit")
+    console.print(
+        "  [cyan]1-N[/] = refine    [cyan]f[/] = fleet-wide    "
+        "[cyan]a[/] = add new    [cyan]r[/] = remove    [cyan]q[/] = quit"
+    )
 
 
 def _get_menu_entries(cfg_data: dict) -> list[tuple[str, str, dict | None]]:
@@ -536,10 +857,14 @@ def run_refine_config(
         entries = _get_menu_entries(cfg_data)
         _show_config_menu(cfg_data)
 
-        choice = Prompt.ask("\nRefine \\[1-N], \\[a]dd, \\[r]emove, or \\[q]uit")
+        choice = Prompt.ask("\nRefine \\[1-N], \\[f]leet, \\[a]dd, \\[r]emove, or \\[q]uit")
 
         if choice.lower() == "q":
             break
+
+        if choice.lower() == "f":
+            cfg_data = run_refine_fleet(cfg_data, config_path, model=refine_model)
+            continue
 
         if choice.lower() == "a":
             result = _add_entry(client, refine_model, cfg_data, config_summary)

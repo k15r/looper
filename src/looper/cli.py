@@ -191,18 +191,36 @@ def refine_cmd(
         "-m",
         help="Model to use for the refinement conversation.",
     ),
+    fleet: bool = typer.Option(
+        False,
+        "--fleet",
+        help="Refine all agents holistically in one conversation.",
+    ),
 ) -> None:
     """Interactively refine prompts with Claude.
 
-    Two modes:
+    Three modes:
 
     \b
     Standalone: pass a prompt or --prompt-file to refine a single prompt.
     Config:     pass --config, --project, or omit to auto-detect
                 .looper/config.yaml and refine agents in-place.
+    Fleet:      pass --fleet to refine the entire agent fleet holistically.
     """
     resolved = _resolve_project(project, config)
     config = resolved or config
+
+    # --- fleet mode ---
+    if fleet:
+        cfg_path = config or Path(DEFAULT_CONFIG)
+        if not cfg_path.is_file():
+            console.print(f"[red]Config file not found: {cfg_path}[/]")
+            raise typer.Exit(1)
+        from looper.refine import run_refine_fleet
+
+        cfg_data = _load_config(cfg_path)
+        run_refine_fleet(cfg_data, str(cfg_path), model=model)
+        return
 
     # --- config-aware mode ---
     if config or (not prompt and not prompt_file):
