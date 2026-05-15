@@ -9,6 +9,7 @@ from pathlib import Path
 import yaml
 from prompt_toolkit import prompt as pt_prompt
 from prompt_toolkit.formatted_text import HTML
+from prompt_toolkit.key_binding import KeyBindings
 from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
@@ -18,6 +19,19 @@ from looper import LOOPER_DIR, PROMPTS_DIR
 from looper.client import get_anthropic_client
 
 console = Console()
+
+_multiline_bindings = KeyBindings()
+
+
+@_multiline_bindings.add("enter")
+def _submit(event):
+    event.current_buffer.validate_and_handle()
+
+
+@_multiline_bindings.add("escape", "enter")
+def _newline(event):
+    event.current_buffer.insert_text("\n")
+
 
 # ---------------------------------------------------------------------------
 # System prompt -- shared context about looper for every refinement session
@@ -128,6 +142,16 @@ You are refining the **entire agent fleet** holistically. You see all agents \
 
 Think holistically: ensure agents complement each other, shared-state files are \
 consistent across the fleet, and the pipeline as a whole is coherent.
+
+## Work in plan mode
+
+Start by analyzing the fleet and **proposing changes as a plan** -- describe \
+what you would change and why, without outputting full prompts yet. Keep your \
+analysis concise: summarize each agent's role in one line, then list proposed \
+changes as bullet points. Do NOT output the full `<fleet>` block until the \
+user explicitly asks you to finalize (via /done). During the conversation, \
+refer to agents by name and discuss changes at the plan level. Only produce \
+the complete `<fleet>` output when finalizing.
 
 ## Security hints via frontmatter
 
@@ -293,6 +317,9 @@ def _chat_loop(
         try:
             user_input = pt_prompt(
                 HTML("<b><ansigreen>you</ansigreen></b> › "),
+                multiline=True,
+                key_bindings=_multiline_bindings,
+                prompt_continuation=HTML("<ansibrightblack>  …  </ansibrightblack>"),
             ).strip()
         except (EOFError, KeyboardInterrupt):
             console.print("\n[dim]Session ended.[/]")
@@ -585,10 +612,9 @@ def run_refine_fleet(
             "Here is my current looper fleet configuration. I want you to "
             "review and refine all agents holistically.\n\n"
             f"{config_summary}\n\n---\n\n"
-            "Analyze the fleet as a whole: are the agents well-coordinated? "
-            "Is there redundancy? Are shared-state files consistent? "
-            "Could the pipeline benefit from splitting, merging, or adding agents? "
-            "Suggest improvements."
+            "Analyze the fleet and propose a plan of changes. Do not output "
+            "full prompts yet -- summarize each agent's role in one line, then "
+            "list what you would change and why."
         ),
     }]
 
@@ -921,6 +947,7 @@ def _print_help_banner(model: str, extra_cmd: str = "") -> None:
     )
     if extra_cmd:
         cmds += "\n" + extra_cmd
+    cmds += "\n\n  [dim]Enter[/] sends, [dim]Alt+Enter[/] inserts a newline"
     console.print(Panel(
         f"[bold]Interactive Prompt Refinement[/]\n\nCommands:\n{cmds}",
         title="refine",
