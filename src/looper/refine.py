@@ -296,12 +296,18 @@ def _chat_loop(
     model: str,
     messages: list[dict],
     system: str = REFINE_SYSTEM,
+    max_tokens: int = 4096,
     done_instruction: str | None = None,
     show_instruction: str | None = None,
     final_re: re.Pattern | None = None,
     on_final: str | None = None,
+    on_final_fn: callable | None = None,
 ) -> str | None:
-    """Interactive chat loop. Returns the matched final text or None."""
+    """Interactive chat loop. Returns the matched final text or None.
+
+    on_final_fn, if provided, is called with the matched text instead of
+    printing a Panel. It should display the result however it sees fit.
+    """
     done_instruction = done_instruction or (
         "Please finalize the prompt now. Output the complete, refined "
         "prompt between <final_prompt> and </final_prompt> tags."
@@ -337,7 +343,7 @@ def _chat_loop(
             user_input = show_instruction
 
         messages.append({"role": "user", "content": user_input})
-        response_text = _send(client, model, messages, system=system)
+        response_text = _send(client, model, messages, system=system, max_tokens=max_tokens)
         if response_text is None:
             return None
         messages.append({"role": "assistant", "content": response_text})
@@ -346,7 +352,10 @@ def _chat_loop(
         if final:
             refined = final.group(1).strip()
             console.print()
-            console.print(Panel(refined, title=on_final))
+            if on_final_fn:
+                on_final_fn(refined)
+            else:
+                console.print(Panel(refined, title=on_final))
             return refined
 
 
@@ -355,6 +364,7 @@ def _send(
     model: str,
     messages: list[dict],
     system: str = REFINE_SYSTEM,
+    max_tokens: int = 4096,
 ) -> str | None:
     """Send messages and stream the response, retrying on rate limits."""
     from looper.retry import _is_retryable, _get_retry_after, MAX_RETRIES, BASE_DELAY, MAX_DELAY
@@ -364,7 +374,7 @@ def _send(
         try:
             with client.messages.stream(
                 model=model,
-                max_tokens=4096,
+                max_tokens=max_tokens,
                 system=system,
                 messages=messages,
             ) as stream:
@@ -586,6 +596,36 @@ def _apply_fleet_result(
     save_config(cfg_data, config_path)
 
 
+def _show_fleet_final(raw_fleet: str) -> None:
+    """Display a fleet finalization result as a summary table with temp files."""
+    import tempfile
+
+    full_text = f"<fleet>{raw_fleet}</fleet>"
+    parsed = _parse_fleet_output(full_text)
+    if not parsed:
+        console.print("[yellow]Could not parse fleet output (will retry on /done).[/]")
+        return
+
+    table = Table(title="[bold green]Fleet Output[/]", show_lines=True)
+    table.add_column("Role", style="cyan", width=12)
+    table.add_column("Name")
+    table.add_column("Weight", width=8)
+    table.add_column("Prompt file", style="dim")
+
+    tmpdir = tempfile.mkdtemp(prefix="looper-fleet-")
+    for agent in parsed:
+        tmp_path = Path(tmpdir) / f"{agent['name']}.md"
+        tmp_path.write_text(agent["prompt_content"] + "\n")
+        w = str(agent["weight"]) if agent["role"] == "agent" else ""
+        table.add_row(agent["role"], agent["name"], w, str(tmp_path))
+
+    console.print(table)
+    console.print(f"\n  [dim]Full prompts written to {tmpdir}[/]")
+
+
+_FLEET_MAX_TOKENS = 16384
+
+
 def run_refine_fleet(
     cfg_data: dict,
     config_path: str,
@@ -618,7 +658,10 @@ def run_refine_fleet(
         ),
     }]
 
-    response_text = _send(client, refine_model, messages, system=FLEET_REFINE_SYSTEM)
+    response_text = _send(
+        client, refine_model, messages,
+        system=FLEET_REFINE_SYSTEM, max_tokens=_FLEET_MAX_TOKENS,
+    )
     if response_text is None:
         return cfg_data
     messages.append({"role": "assistant", "content": response_text})
@@ -628,6 +671,7 @@ def run_refine_fleet(
         refine_model,
         messages,
         system=FLEET_REFINE_SYSTEM,
+        max_tokens=_FLEET_MAX_TOKENS,
         done_instruction=(
             "Please finalize the entire fleet now. Output all agents between "
             "<fleet> and </fleet> tags, using the format specified in your "
@@ -639,7 +683,7 @@ def run_refine_fleet(
             "Use the <fleet>/<agent> format."
         ),
         final_re=_FLEET_RE,
-        on_final="[bold green]Final fleet[/]",
+        on_final_fn=_show_fleet_final,
     )
 
     if raw is None:
