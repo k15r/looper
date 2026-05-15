@@ -466,6 +466,23 @@ def run_cmd(
             console.print(f"[dim]Auto-detected config: {auto_config.resolve()}[/]")
             cfg_data = _load_config(auto_config)
 
+    # --- if no usable config, offer project picker ---
+    has_content = (
+        prompt or prompt_file
+        or cfg_data.get("agents")
+        or cfg_data.get("prompt")
+        or cfg_data.get("prompt_file")
+    )
+    if not has_content:
+        projects = list_projects()
+        if projects:
+            console.print("[dim]No prompt or agents configured. Found projects:[/]")
+            selected = display.show_project_selection(projects)
+            if selected:
+                config = Path(project_config_path(selected))
+                cfg_data = _load_config(config)
+                console.print(f"[dim]Using project: {selected}[/]")
+
     # --- detect multi-agent mode ---
     agents = _build_agents_from_config(cfg_data)
     multi_agent = len(agents) > 0
@@ -475,7 +492,6 @@ def run_cmd(
             console.print(
                 "[yellow]Config contains agents -- ignoring positional prompt / --prompt-file.[/]"
             )
-        # validate all agents have a prompt source
         for a in agents:
             if not a.prompt and not a.prompt_file:
                 console.print(f"[red]Agent '{a.name}' has neither prompt nor prompt_file.[/]")
@@ -498,7 +514,8 @@ def run_cmd(
 
         if not effective_prompt:
             console.print(
-                "[red]No prompt provided. Pass as argument, --prompt-file, or --config.[/]"
+                "[red]No prompt provided. Pass as argument, "
+                "--prompt-file, --config, or --project <name>.[/]"
             )
             raise typer.Exit(1)
 
